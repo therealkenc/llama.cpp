@@ -159,6 +159,49 @@ void test_image_file_and_computer_screenshot_remain_media() {
     CHECK(lowered.media.at(1).source == "data:image/png;base64,RERE");
 }
 
+void test_video_files_in_messages_and_tool_outputs_remain_media() {
+    const common_json request = common_json::parse(R"({
+        "input": [
+            {
+                "role": "user",
+                "content": [{
+                    "type": "input_file",
+                    "filename": "clip.mp4",
+                    "file_data": "data:video/mp4;base64,QUJD"
+                }]
+            },
+            {
+                "type": "function_call_output",
+                "call_id": "call_video",
+                "output": [{
+                    "type": "input_file",
+                    "filename": "clip.webm",
+                    "file_data": "data:video/webm;base64,REVG"
+                }]
+            }
+        ]
+    })");
+
+    const server_generation_input lowered = lower_responses_generation_input(request);
+    CHECK(lowered.chat.messages.size() == 2U);
+    CHECK(lowered.chat.messages.at(0).role == "user");
+    CHECK(lowered.chat.messages.at(1).role == "tool");
+    CHECK(lowered.chat.messages.at(1).tool_call_id == "call_video");
+    CHECK(lowered.media.size() == 2U);
+
+    const auto & user_video = lowered.media.at(0);
+    CHECK(user_video.message_index == 0U);
+    CHECK(user_video.kind == server_generation_media_kind::video);
+    CHECK(user_video.source == "QUJD");
+    CHECK(lowered.chat.messages.at(0).content_parts.at(user_video.content_part_index).type == "media_marker");
+
+    const auto & tool_video = lowered.media.at(1);
+    CHECK(tool_video.message_index == 1U);
+    CHECK(tool_video.kind == server_generation_media_kind::video);
+    CHECK(tool_video.source == "REVG");
+    CHECK(lowered.chat.messages.at(1).content_parts.at(tool_video.content_part_index).type == "media_marker");
+}
+
 void test_text_files_accept_openai_base64_and_legacy_decoded_content() {
     const common_json request = {
         { "input", common_json::array({
@@ -176,6 +219,11 @@ void test_text_files_accept_openai_base64_and_legacy_decoded_content() {
                                                 { "filename", "decoded.txt" },
                                                 { "file_data", "hello world" },
                                             },
+                                            {
+                                                { "type", "input_file" },
+                                                { "filename", "notes.txt" },
+                                                { "file_data", "data:text/plain;base64,SEVMTE8=" },
+                                            },
                                         }) },
                        },
                    }) },
@@ -184,6 +232,7 @@ void test_text_files_accept_openai_base64_and_legacy_decoded_content() {
     const server_generation_input lowered = lower_responses_generation_input(request);
     CHECK(lowered.chat.messages.at(0).content_parts.at(0).text == "[file: encoded.txt]\nhello");
     CHECK(lowered.chat.messages.at(0).content_parts.at(1).text == "[file: decoded.txt]\nhello world");
+    CHECK(lowered.chat.messages.at(0).content_parts.at(2).text == "[file: notes.txt]\nHELLO");
     CHECK(lowered.media.empty());
 }
 
@@ -420,6 +469,7 @@ void test_defer_loading_without_search_keeps_eager_compatibility() {
 int main() try {
     test_mixed_multimodal_tool_outputs_preserve_order_and_call_ids();
     test_image_file_and_computer_screenshot_remain_media();
+    test_video_files_in_messages_and_tool_outputs_remain_media();
     test_text_files_accept_openai_base64_and_legacy_decoded_content();
     test_unresolved_reference_and_file_provider_are_explicit_errors();
     test_malformed_content_recovers_without_discarding_valid_media();

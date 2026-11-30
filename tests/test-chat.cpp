@@ -2086,7 +2086,7 @@ static void test_convert_responses_to_chatcmpl() {
         assert_equals(100, result.at("max_tokens").get<int>());
     }
 
-    // Test mixed Responses tools: convert function and locally bridged tools
+    // Test mixed Responses tools: convert only function tools
     {
         json input = json::parse(R"({
             "input": "Hello",
@@ -2127,19 +2127,15 @@ static void test_convert_responses_to_chatcmpl() {
 
         assert_equals(true, result.contains("tools"));
         assert_equals(true, result.at("tools").is_array());
-        assert_equals((size_t) 2, result.at("tools").size());
+        assert_equals((size_t)1, result.at("tools").size());
 
         const auto & tool = result.at("tools")[0];
         assert_equals(std::string("function"), tool.at("type").get<std::string>());
         assert_equals(std::string("get_weather"), tool.at("function").at("name").get<std::string>());
         assert_equals(true, tool.at("function").at("strict").get<bool>());
-
-        const auto & image_tool = result.at("tools")[1];
-        assert_equals(std::string("function"), image_tool.at("type").get<std::string>());
-        assert_equals(std::string("image_generation"), image_tool.at("function").at("name").get<std::string>());
     }
 
-    // Test unsupported hosted tools are ignored while local image generation remains available
+    // Test non-function Responses tools are ignored
     {
         json input = json::parse(R"({
             "input": "Hello",
@@ -2164,10 +2160,7 @@ static void test_convert_responses_to_chatcmpl() {
 
         json result = server_chat_convert_responses_to_chatcmpl(input);
 
-        assert_equals(true, result.contains("tools"));
-        assert_equals((size_t) 1, result.at("tools").size());
-        const auto & tool = result.at("tools")[0];
-        assert_equals(std::string("image_generation"), tool.at("function").at("name").get<std::string>());
+        assert_equals(false, result.contains("tools"));
     }
 
     // Test JSON schema conversion
@@ -2220,68 +2213,66 @@ static void test_convert_responses_to_chatcmpl() {
     }
 }
 
-static void assert_responses_video_content(const json & content, const std::string & expected_data) {
-    assert_equals(true, content.is_array());
-    assert_equals((size_t) 1, content.size());
-    const auto & video = content[0];
-    assert_equals(std::string("input_video"), video.at("type").get<std::string>());
-    assert_equals(expected_data, video.at("input_video").at("data").get<std::string>());
-}
+// Qwen3-ASR expects conditioning text in the system turn, not next to the audio
+static void test_convert_transcriptions_to_chatcmpl() {
+    LOG_DBG("%s\n", __func__);
 
-static void test_convert_responses_video_input_file() {
-    const json input = json::parse(R"({
-        "input": [{
-            "role": "user",
-            "content": [{
-                "type": "input_file",
-                "filename": "clip.mp4",
-                "file_data": "data:video/mp4;base64,QUJD"
-            }]
-        }]
+    auto tmpls = read_templates("models/templates/Qwen3-ASR.jinja");
+
+    json input = json::parse(R"({
+        "model": "qwen3-asr",
+        "prompt": "previous segment transcript"
     })");
 
-    const json result = server_chat_convert_responses_to_chatcmpl(input);
-    assert_equals((size_t) 1, result.at("messages").size());
-    assert_equals(std::string("user"), result.at("messages")[0].at("role").get<std::string>());
-    assert_responses_video_content(result.at("messages")[0].at("content"), "QUJD");
-}
+    std::map<std::string, uploaded_file> in_files;
+    uploaded_file file;
+    file.data = raw_buffer{ 1, 2, 3 };
+    in_files["file"] = file;
 
-static void test_convert_responses_video_tool_output() {
-    const json input = json::parse(R"({
-        "input": [{
-            "type": "function_call_output",
-            "call_id": "call_video",
-            "output": [{
-                "type": "input_file",
-                "filename": "clip.webm",
-                "file_data": "data:video/webm;base64,REVG"
-            }]
-        }]
-    })");
+    std::vector<raw_buffer> out_files;
+    json result = convert_transcriptions_to_chatcmpl(input, tmpls.get(), in_files, out_files);
 
-    const json result = server_chat_convert_responses_to_chatcmpl(input);
-    assert_equals((size_t) 1, result.at("messages").size());
-    assert_equals(std::string("tool"), result.at("messages")[0].at("role").get<std::string>());
-    assert_responses_video_content(result.at("messages")[0].at("content"), "REVG");
-}
+    const auto & messages = result.at("messages");
+    assert_equals((size_t)2, messages.size());
 
-static void test_convert_responses_non_video_input_file() {
-    const json input = json::parse(R"({
-        "input": [{
-            "role": "user",
-            "content": [{
-                "type": "input_file",
-                "filename": "notes.txt",
-                "file_data": "data:text/plain;base64,SEVMTE8="
-            }]
-        }]
-    })");
+    assert_equals(std::string("system"), messages[0].at("role").get<std::string>());
+    assert_equals(std::string("previous segment transcript"), messages[0].at("content").get<std::string>());
 
-    const json   result  = server_chat_convert_responses_to_chatcmpl(input);
-    const json & content = result.at("messages")[0].at("content");
-    assert_equals((size_t) 1, content.size());
-    assert_equals(std::string("text"), content[0].at("type").get<std::string>());
-    assert_contains(content[0].at("text").get<std::string>(), "notes.txt");
+    assert_equals(std::string("user"), messages[1].at("role").get<std::string>());
+    const auto & user_content = messages[1].at("content").get<std::string>();
+    assert_not_contains(user_content, "previous segment transcript");
+    // the audio marker must still be there so the server can splice the media in
+    assert_equals(std::string(get_media_marker()), user_content);
+
+    assert_equals((size_t)1, out_files.size());
+
+    // a supplied language must not be appended back into the user turn
+    {
+        json input_lang = json::parse(R"({
+            "model": "qwen3-asr",
+            "prompt": "previous segment transcript",
+            "language": "ja"
+        })");
+        std::vector<raw_buffer> out_files_lang;
+        json result_lang = convert_transcriptions_to_chatcmpl(input_lang, tmpls.get(), in_files, out_files_lang);
+        const auto & messages_lang = result_lang.at("messages");
+        assert_equals((size_t)2, messages_lang.size());
+        assert_equals(std::string("previous segment transcript"), messages_lang[0].at("content").get<std::string>());
+        const auto & user_lang = messages_lang[1].at("content").get<std::string>();
+        assert_not_contains(user_lang, "previous segment transcript");
+        assert_not_contains(user_lang, "language");
+    }
+
+    // no prompt means no system message and an audio-only user turn
+    {
+        json input_empty = json::parse(R"({ "model": "qwen3-asr" })");
+        std::vector<raw_buffer> out_files_empty;
+        json result_empty = convert_transcriptions_to_chatcmpl(input_empty, tmpls.get(), in_files, out_files_empty);
+        const auto & messages_empty = result_empty.at("messages");
+        assert_equals((size_t)1, messages_empty.size());
+        assert_equals(std::string("user"), messages_empty[0].at("role").get<std::string>());
+        assert_equals(std::string(get_media_marker()), messages_empty[0].at("content").get<std::string>());
+    }
 }
 
 // Shared LFM2 parser cases - all variants use one output format and parser
@@ -9601,10 +9592,8 @@ int main(int argc, char ** argv) {
         test_msgs_oaicompat_json_conversion();
         test_msg_token_delimiters_split();
         test_tools_oaicompat_json_conversion();
-        test_convert_responses_video_input_file();
-        test_convert_responses_video_tool_output();
-        test_convert_responses_non_video_input_file();
         test_convert_responses_to_chatcmpl();
+        test_convert_transcriptions_to_chatcmpl();
         test_developer_role_to_system_workaround();
         test_translate_gemma();
         test_deepseek_v4_thinking_retention();
