@@ -396,9 +396,8 @@ context limits, modalities, and request options. Merely accepting Responses
 requests is enough for a basic turn, but it is not enough for deterministic
 Codex behavior.
 
-The conformance claim in this section is intentionally one model and one
-endpoint: `qwen3.8-27b-local` on the canonical deployment. The route seam can
-already inspect other downstream catalog shapes, but heterogeneous capability
+The catalog policy applies to `qwen4-35b-a3b-local` on the canonical deployment.
+The route seam can already inspect other downstream catalog shapes, but heterogeneous capability
 policy, multi-model dispatch, and router resource affinity belong to Phase 7.
 
 The public Codex configuration supports custom providers with a `base_url` and
@@ -494,12 +493,11 @@ The current projection uses the following policies:
 
 ### Qwen reasoning policy
 
-The [Qwen3.8-27B model card](https://huggingface.co/Qwen/Qwen3.8-27B)
-documents the native `reasoning_effort` values `low`, `medium`, and `xhigh`,
-with `xhigh` as the model default. The local GGUF's embedded template agrees.
-The Codex projection advertises those three values as `{effort, description}`
-objects and sets `default_reasoning_level = "low"` for the exact
-`qwen3.8-27b-local` alias.
+The [Qwen4-35B-A3B model card](https://huggingface.co/Qwen/Qwen4-35B-A3B)
+documents `off`, `low`, `high`, and `xhigh`, with `high` as the model default.
+The Codex picker advertises the three thinking levels and sets
+`default_reasoning_level = "low"` for the exact
+`qwen4-35b-a3b-local` alias.
 
 The names travel through existing seams without another mapping layer:
 
@@ -510,19 +508,15 @@ Codex supported_reasoning_levels selection
     -> Qwen chat-template reasoning_effort
 ```
 
-Thinking on/off is a separate dimension. llama-server accepts the API spelling
-`reasoning_effort = "none"` by setting `enable_thinking = false`; `off` is not a
-Codex reasoning-effort value, and `none` is not one of Qwen's native three, so
-neither is advertised in the picker. Start this deployment with
-`--reasoning auto --reasoning-effort low`: omitted requests default to low,
-Codex sends the catalog default, explicit `medium`/`xhigh` requests override it,
-and an explicit `none` request can still disable thinking.
+An explicit Responses `reasoning.effort = "none"` disables thinking via
+`enable_thinking = false`. Start the deployment with `--reasoning-effort low`
+to match the picker default. Requests can select `high` or `xhigh` per turn.
 
 The MVP declares `supports_reasoning_summary_parameter = false` and
 `default_reasoning_summary = "none"`. The bridge can emit reasoning events, but
 it does not yet implement OpenAI's selectable summary policy faithfully.
 
-The model card describes a native 262,144-token context and text/image/video
+The model card describes a native 1,048,576-token context and text/image/video
 inputs. The endpoint nevertheless advertises the loaded server's `n_ctx`, not
 the theoretical maximum, and only modalities represented by Codex's enum and
 the active llama-server deployment.
@@ -684,7 +678,7 @@ levels.
    multimodal tool results.
 7. Provider contract tests: deterministic fakes first, then MCP and other real
    adapters.
-8. Live Qwen3.8-27B tests: prompt-template/tool-parser compatibility and
+8. Live Qwen4-35B-A3B tests: prompt-template/tool-parser compatibility and
    end-to-end smoke/soak behavior.
 9. Multi-model/router tests: heterogeneous catalogs, model selection, and
    stateful follow-up affinity across actual child processes.
@@ -699,39 +693,14 @@ fixtures must assert the whole event stream, not just concatenated text.
 The live Codex/conformance profile runs on port 8081. This is intentionally
 separate from Docker-hosted services on port 8080 and from the high ports used
 by automated server tests. It uses the
-[Qwen3.8-27B model](https://huggingface.co/Qwen/Qwen3.8-27B).
+[Qwen4-35B-A3B model](https://huggingface.co/Qwen/Qwen4-35B-A3B).
 
 ```bash
-MODELPATH="$HOME/Devel/scripts-ken/gguf/unsloth/Qwen3.8-27B-GGUF"
-MODEL="Qwen3.8-27B-UD-Q4_K_XL.gguf"
-MMPROJ="mmproj-BF16.gguf"
-SERVER="$HOME/Devel/llama.cpp/build/bin/llama-server"
-
 source "$HOME/.env"
 : "${LLAMA_API_KEY:?LLAMA_API_KEY must be set in ~/.env}"
 
-$SERVER \
-    -m "$MODELPATH/$MODEL" \
-    --mmproj "$MODELPATH/$MMPROJ" \
-    --alias qwen3.8-27b-local \
-    --port 8081 \
-    --host 0.0.0.0 \
-    --ctx-size 196608 \
-    --reasoning auto \
-    --reasoning-effort low \
-    --chat-template-kwargs '{"preserve_thinking":false}' \
-    --temperature 1.0 \
-    --top-p 0.95 \
-    --top-k 20 \
-    --min-p 0.0 \
-    --presence-penalty 0.0 \
-    --repeat-penalty 1.0 \
-    -np 1 \
-    -ngl 99 \
-    -ctk q8_0 \
-    -ctv q8_0 \
-    --kv-unified \
-    --image-min-tokens 1024
+export LLAMA_API_KEY
+"$HOME/Devel/scripts-ken/qwen4-35b-a3b-unsloth.sh"
 ```
 
 No second Unix account or second Codex service is required. The CLI process can
@@ -752,7 +721,7 @@ env -u OPENAI_API_KEY -u OPENAI_BASE_URL \
     --json \
     --color never \
     -C "$HOME/Devel/llama.cpp" \
-    -m qwen3.8-27b-local \
+    -m qwen4-35b-a3b-local \
     -c 'model_provider="llama_local_smoke"' \
     -c 'model_providers.llama_local_smoke.name="Local llama-server smoke"' \
     -c 'model_providers.llama_local_smoke.base_url="http://127.0.0.1:8081/v1"' \

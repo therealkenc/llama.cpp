@@ -172,7 +172,7 @@ Gate:
 Purpose: generalize the completed single-model Qwen endpoint to heterogeneous
 models behind one llama-server entry point. This is a deployment and routing
 axis, not a prerequisite for completing the Responses protocol against
-`qwen3.8-27b-local`, so it is deliberately last.
+`qwen4-35b-a3b-local`, so it is deliberately last.
 
 Completed foundations are recorded in [`completed.md`](completed.md).
 

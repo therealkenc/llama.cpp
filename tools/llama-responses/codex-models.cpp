@@ -19,7 +19,7 @@ namespace llama_responses {
 namespace {
 
 constexpr const char * CODEX_CLIENT_VERSION_PARAM = "client_version";
-constexpr const char * QWEN_LOCAL_ALIAS           = "qwen3.8-27b-local";
+constexpr const char * QWEN_LOCAL_ALIAS           = "qwen4-35b-a3b-local";
 
 bool is_codex_catalog_request(const server_http_req & request) {
     const auto version = request.params.find(CODEX_CLIENT_VERSION_PARAM);
@@ -132,8 +132,8 @@ common_json qwen_reasoning_levels() {
          { "description", "Brief, focused reasoning" },
          },
         {
-         { "effort", "medium" },
-         { "description", "Balanced reasoning" },
+         { "effort", "high" },
+         { "description", "Thorough reasoning" },
          },
         {
          { "effort", "xhigh" },
@@ -151,9 +151,9 @@ common_json project_model(const common_json & legacy_catalog,
 
     common_json result = {
         { "slug", identifier },
-        { "display_name", is_qwen ? "Qwen 3.8 27B Local" : identifier },
+        { "display_name", is_qwen ? "Qwen4 35B A3B Local" : identifier },
         { "description",
-         is_qwen ? "Local Qwen3.8-27B served by llama-server." : "Local model served by llama-server." },
+         is_qwen ? "Local Qwen4-35B-A3B served by llama-server." : "Local model served by llama-server." },
         { "supported_reasoning_levels", is_qwen ? qwen_reasoning_levels() : common_json::array() },
         { "shell_type", "unified_exec" },
         { "visibility", "list" },

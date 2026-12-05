@@ -87,7 +87,7 @@ void test_structured_output_lowering() {
 void test_reasoning_effort_lowering() {
     const common_json request = common_json::parse(R"({
         "input": "Think briefly.",
-        "model": "qwen3.8-27b-local",
+        "model": "qwen4-35b-a3b-local",
         "reasoning": {"effort": "low"}
     })");
 

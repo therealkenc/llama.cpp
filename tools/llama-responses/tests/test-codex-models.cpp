@@ -50,15 +50,15 @@ server_http_res_ptr make_response(std::string data, int status = 200) {
 common_json single_model_fixture() {
     return {
         { "models", common_json::array({ {
-                        { "name", "qwen3.8-27b-local" },
-                        { "model", "qwen3.8-27b-local" },
+                        { "name", "qwen4-35b-a3b-local" },
+                        { "model", "qwen4-35b-a3b-local" },
                         { "capabilities", common_json::array({ "completion", "multimodal" }) },
                     } }) },
         { "object", "list"                  },
         { "data",   common_json::array({ {
-                      { "id", "qwen3.8-27b-local" },
+                      { "id", "qwen4-35b-a3b-local" },
                       { "object", "model" },
-                      { "meta", { { "n_ctx", 32768 }, { "n_ctx_train", 262144 } } },
+                      { "meta", { { "n_ctx", 32768 }, { "n_ctx_train", 1048576 } } },
                   } })     },
     };
 }
@@ -112,11 +112,13 @@ void test_qwen_projection_accepts_version_bags() {
         CODEX_MODELS_CHECK(body.size() == 1);
         CODEX_MODELS_CHECK(body.at("models").size() == 1);
         const common_json & model = body.at("models").at(0);
-        CODEX_MODELS_CHECK(model.at("slug") == "qwen3.8-27b-local");
-        CODEX_MODELS_CHECK(model.at("display_name") == "Qwen 3.8 27B Local");
-        CODEX_MODELS_CHECK(model.at("description").is_string());
+        CODEX_MODELS_CHECK(model.at("slug") == "qwen4-35b-a3b-local");
+        CODEX_MODELS_CHECK(model.at("display_name") == "Qwen4 35B A3B Local");
+        CODEX_MODELS_CHECK(model.at("description") == "Local Qwen4-35B-A3B served by llama-server.");
         CODEX_MODELS_CHECK(model.at("default_reasoning_level") == "low");
         CODEX_MODELS_CHECK(model.at("supported_reasoning_levels").size() == 3);
+        CODEX_MODELS_CHECK(model.at("supported_reasoning_levels").at(0).at("effort") == "low");
+        CODEX_MODELS_CHECK(model.at("supported_reasoning_levels").at(1).at("effort") == "high");
         CODEX_MODELS_CHECK(model.at("supported_reasoning_levels").at(2).at("effort") == "xhigh");
         CODEX_MODELS_CHECK(model.at("visibility") == "list");
         CODEX_MODELS_CHECK(model.at("supported_in_api") == true);
@@ -151,7 +153,7 @@ void test_router_projection() {
         { "object", "list"            },
         { "data",   common_json::array({
                       {
-                          { "id", "qwen3.8-27b-local" },
+                          { "id", "qwen4-35b-a3b-local" },
                           { "architecture", { { "input_modalities", common_json::array({ "text", "image" }) } } },
                           { "meta", { { "n_ctx", 65536 } } },
                       },
