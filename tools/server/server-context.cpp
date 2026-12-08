@@ -5466,8 +5466,9 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
             const json & data,
             const std::vector<raw_buffer> & files,
             task_response_type res_type,
-            const common_chat_session & chat_session,
-            server_generation_sink_ptr generation_sink) {
+            const common_chat_session & prompt_session,
+            server_generation_sink_ptr generation_sink,
+            const common_chat_session * parser_override) {
     GGML_ASSERT(type == SERVER_TASK_TYPE_COMPLETION || type == SERVER_TASK_TYPE_INFILL);
 
     auto res = create_response();
@@ -5504,9 +5505,9 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
         // process prompt
         std::vector<server_tokens> inputs;
 
-        if (ctx_server.mctx != nullptr && chat_session.has_template()) {
+        if (ctx_server.mctx != nullptr && prompt_session.has_template()) {
             // chat path, only the media markers from the chat template are replaced by files
-            inputs.push_back(process_mtmd_chat_prompt(ctx_server.mctx, chat_session, files, ctx_server.init_opt));
+            inputs.push_back(process_mtmd_chat_prompt(ctx_server.mctx, prompt_session, files, ctx_server.init_opt));
         } else if (res_type != TASK_RESPONSE_TYPE_NONE && ctx_server.mctx != nullptr) {
             // OAI compatible path with MTMD and a raw prompt string. TODO It can be moved to the path below.
             inputs.push_back(process_mtmd_prompt(ctx_server.mctx, prompt.get<std::string>(), files, ctx_server.init_opt));
@@ -5517,6 +5518,7 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
 
         // tasks.reserve(inputs.size()); // TODO: this is inaccurate due to child tasks
 
+        const auto & output_session = parser_override ? *parser_override : prompt_session;
         for (size_t i = 0; i < inputs.size(); i++) {
             server_task task = server_task(type);
 
@@ -5529,7 +5531,7 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
                     meta->logit_bias_eog,
                     data);
 
-            task.apply_chat_session(chat_session);
+            task.apply_chat_session(output_session);
 
             task.id_slot = json_value(data, "id_slot", -1);
             sse_ping_interval = task.params.sse_ping_interval;
@@ -5550,7 +5552,7 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
             tasks.push_back(std::move(task));
         }
 
-        rd.post_tasks(std::move(tasks), chat_session);
+        rd.post_tasks(std::move(tasks), output_session);
     } catch (const std::exception & e) {
         res->error(format_error_response(e.what(), ERROR_TYPE_INVALID_REQUEST));
         return res;
@@ -5896,6 +5898,7 @@ std::unique_ptr<server_res_generator> server_routes::handle_generation_input_imp
     std::vector<raw_buffer> files;
     common_chat_session session;
     json data = server_generation_params_parse(ctx_server.vocab, input, meta->chat_params, files, session);
+    std::optional<common_chat_session> parser_session;
     if (!input.chat.tools.empty()) {
         server_generation_input parser_input = input;
         for (common_chat_tool & tool : parser_input.chat.tools) {
@@ -5909,7 +5912,7 @@ std::unique_ptr<server_res_generator> server_routes::handle_generation_input_imp
         // Keep the original prompt and media while using the relaxed tool
         // schema for the session's parser and sampling grammar.
         server_generation_params_parse(
-            ctx_server.vocab, parser_input, meta->chat_params, parser_files, session, false);
+            ctx_server.vocab, parser_input, meta->chat_params, parser_files, parser_session.emplace(), false);
     }
 
     return handle_completions_impl(
@@ -5919,7 +5922,8 @@ std::unique_ptr<server_res_generator> server_routes::handle_generation_input_imp
         files,
         TASK_RESPONSE_TYPE_OAI_CHAT,
         session,
-        std::move(generation_sink));
+        std::move(generation_sink),
+        parser_session ? &*parser_session : nullptr);
 }
 
 std::uint64_t server_routes::count_generation_input_impl(const server_generation_input & input) {
@@ -5929,15 +5933,11 @@ std::uint64_t server_routes::count_generation_input_impl(const server_generation
     std::vector<raw_buffer> files;
     common_chat_session session;
     const json data   = server_generation_params_parse(ctx_server.vocab, input, meta->chat_params, files, session);
-    const json prompt = data.at("prompt");
     if (ctx_server.mctx != nullptr) {
-        if (!prompt.is_string()) {
-            throw std::invalid_argument("multimodal generation prompt must be a string");
-        }
         return static_cast<std::uint64_t>(
-            process_mtmd_prompt(ctx_server.mctx, prompt.get<std::string>(), files, ctx_server.init_opt, true).size());
+            process_mtmd_chat_prompt(ctx_server.mctx, session, files, ctx_server.init_opt, true).size());
     }
-    return static_cast<std::uint64_t>(tokenize_mixed(ctx_server.vocab, prompt, true, true).size());
+    return static_cast<std::uint64_t>(tokenize_mixed(ctx_server.vocab, data.at("prompt"), true, true).size());
 }
 
 server_generation_service server_routes::get_generation_service() {

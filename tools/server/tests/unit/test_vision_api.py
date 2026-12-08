@@ -2,6 +2,7 @@ import pytest
 from utils import *
 import base64
 import requests
+from pathlib import Path
 
 server: ServerProcess
 
@@ -119,6 +120,31 @@ def test_vision_chat_completion_token_count():
     })
     assert res.status_code == 200
     assert res.body["input_tokens"] > 10
+
+
+def test_responses_vision_with_tools():
+    server.n_slots = 1
+    server.jinja = True
+    server.start()
+    image_path = Path(__file__).resolve().parents[3] / "mtmd/tests/test-1-positive.png"
+    image_url = "data:image/png;base64," + base64.b64encode(image_path.read_bytes()).decode("ascii")
+    content = [{"type": "input_text", "text": "Describe this image."}]
+    request = {
+        "model": server.model_alias,
+        "input": [{"role": "user", "content": content}],
+        "tools": [{"type": "function", "name": "describe", "parameters": {
+            "type": "object", "properties": {"label": {"type": "string"}}, "required": ["label"],
+        }}],
+    }
+    text_count = server.make_request("POST", "/v1/responses/input_tokens", data=request)
+    assert text_count.status_code == 200, text_count.body
+    content.append({"type": "input_image", "image_url": image_url})
+    count = server.make_request("POST", "/v1/responses/input_tokens", data=request)
+    assert count.status_code == 200, count.body
+    assert count.body["input_tokens"] > text_count.body["input_tokens"]
+    response = server.make_request("POST", "/v1/responses", data={**request, "store": False, "max_output_tokens": 16})
+    assert response.status_code == 200, response.body
+    assert response.body["usage"]["input_tokens"] == count.body["input_tokens"]
 
 
 @pytest.mark.parametrize("n_images", [0, 1, 2])
