@@ -49,7 +49,12 @@ target_include_directories(${TARGET}
     PRIVATE
         ${CMAKE_CURRENT_BINARY_DIR}
 )
-target_link_libraries(${TARGET} PUBLIC llama-common ${CMAKE_THREAD_LIBS_INIT} PRIVATE SQLite::SQLite3)
+target_link_libraries(${TARGET} PUBLIC llama-common ${CMAKE_THREAD_LIBS_INIT})
+if (TARGET SQLite3::SQLite3)
+    target_link_libraries(${TARGET} PRIVATE SQLite3::SQLite3)
+else()
+    target_link_libraries(${TARGET} PRIVATE SQLite::SQLite3) # CMake < 4.3
+endif()
 target_compile_features(${TARGET} PUBLIC cxx_std_17)
 
 if (BUILD_SHARED_LIBS)
