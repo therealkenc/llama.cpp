@@ -20,7 +20,6 @@
 #include <cmath>
 #include <numeric>
 #include <cinttypes>
-#include <climits>
 #include <vector>
 
 //#define MTMD_AUDIO_DEBUG
@@ -37,8 +36,7 @@
 #define MA_API static
 #include "miniaudio/miniaudio.h"
 
-#define STB_IMAGE_IMPLEMENTATION
-#include "stb/stb_image.h"
+#include "wuffs/wuffs-image.h"
 
 #ifdef MTMD_WEBP
 #include <webp/decode.h>
@@ -160,6 +158,18 @@ int32_t mtmd_helper_decode_image_chunk(
         }
     } else {
         batch_embd.set_position_normal(n_past, seq_id);
+    }
+
+    // encoder-decoder: the embeddings go to the cross attention, they take no position in the decoder
+    if (llama_model_has_encoder(model) && llama_model_has_decoder(model)) {
+        LOG_INF("encoding %s for cross attention, n_tokens = %d\n", name, n_tokens);
+        int32_t ret = llama_process(lctx, LLAMA_PROCESS_TYPE_ENCODE, batch_embd.render(lctx, 0, n_tokens));
+        if (ret != 0) {
+            LOG_ERR("failed to encode %s\n", name);
+            return ret;
+        }
+        *new_n_past = n_past;
+        return 0;
     }
 
     const bool use_non_causal = mtmd_decode_use_non_causal(ctx, chunk);
@@ -500,28 +510,6 @@ int64_t mtmd_helper_resampler_process(mtmd_helper_resampler * ctx, const float *
     return (int64_t) n_done_out;
 }
 
-#ifdef MTMD_WEBP
-static mtmd_bitmap * decode_static_webp(const unsigned char * buf, size_t len, bool placeholder) {
-    WebPBitstreamFeatures features;
-    if (WebPGetFeatures(buf, len, &features) != VP8_STATUS_OK || features.has_animation) {
-        return nullptr;
-    }
-    if (placeholder) {
-        return mtmd_bitmap_init(features.width, features.height, nullptr);
-    }
-
-    int width;
-    int height;
-    uint8_t * data = WebPDecodeRGB(buf, len, &width, &height);
-    if (!data) {
-        return nullptr;
-    }
-    mtmd_bitmap * bitmap = mtmd_bitmap_init(width, height, data);
-    WebPFree(data);
-    return bitmap;
-}
-#endif
-
 static bool is_webp_file(const unsigned char * buf, size_t len) {
     // WEBP ref: https://developers.google.com/speed/webp/docs/riff_container
     return len >= 12 && memcmp(buf, "RIFF", 4) == 0 && memcmp(buf + 8, "WEBP", 4) == 0;
@@ -538,7 +526,6 @@ static mtmd_helper_bitmap_wrapper mtmd_helper_bitmap_init_impl(const mtmd_contex
                                                                mtmd_helper_init_opt opt) {
     // calculate the hash if needed
     std::string id;
-    mtmd_bitmap * result = nullptr;
 
     if (!placeholder) {
         // use sha256 to prevent cache poisoning
@@ -560,36 +547,25 @@ static mtmd_helper_bitmap_wrapper mtmd_helper_bitmap_init_impl(const mtmd_contex
         if (opt.audio_resample_sinc && !id.empty()) {
             id += "-sinc";
         }
-        result = mtmd_bitmap_init_from_audio(pcmf32.size(), placeholder ? nullptr : pcmf32.data());
+        auto * result = mtmd_bitmap_init_from_audio(pcmf32.size(), placeholder ? nullptr : pcmf32.data());
         mtmd_bitmap_set_id(result, id.empty() ? nullptr : id.c_str());
         return {result, nullptr};
     }
 
     // otherwise, we assume it's an image
-#ifdef MTMD_WEBP
-    result = decode_static_webp(buf, len, placeholder);
-    if (result) {
+    int nx;
+    int ny;
+    auto * data = wuffs_image_load_rgb_from_memory(buf, len, &nx, &ny);
+    if (data) {
+        auto * result = mtmd_bitmap_init(nx, ny, placeholder ? nullptr : data);
         mtmd_bitmap_set_id(result, id.empty() ? nullptr : id.c_str());
+        wuffs_image_free(data);
         return {result, nullptr};
     }
-#endif
-    if (!result) {
-        int nx;
-        int ny;
-        int nc;
-        auto * data = stbi_load_from_memory(buf, len, &nx, &ny, &nc, 3);
-        if (data) {
-            result = mtmd_bitmap_init(nx, ny, placeholder ? nullptr : data);
-            mtmd_bitmap_set_id(result, id.empty() ? nullptr : id.c_str());
-            stbi_image_free(data);
-            return {result, nullptr};
-        }
-        // otherwise, fallthrough to video decoding (if supported)
-    }
 
-    // stb_image does not support webp; decode it with the video decoder as a single frame
-    if (!result && is_webp_file(buf, len)) {
-        result = decode_still_image(fname, buf, len, placeholder, opt.video_params);
+    // Wuffs is built without WebP
+    if (is_webp_file(buf, len)) {
+        auto * result = decode_still_image(fname, buf, len, placeholder, opt.video_params);
         if (!result) {
             LOG_ERR("%s: failed to decode webp buffer\n", __func__);
             return {nullptr, nullptr};
@@ -599,29 +575,24 @@ static mtmd_helper_bitmap_wrapper mtmd_helper_bitmap_init_impl(const mtmd_contex
     }
 
     // last try: load as video
-    if (!result) {
-        auto * video_ctx = video_init(ctx, fname, buf, len, opt.video_params);
-        if (!video_ctx) {
-            LOG_ERR("%s: failed to decode buffer as either image/audio/video\n", __func__);
-            return {nullptr, nullptr};
-        }
-        mtmd_helper_video_set_id(video_ctx, id); // propagate the hash to the frames
-        result = mtmd_bitmap_init_lazy(ctx,
-            id.empty() ? nullptr : id.c_str(),
-            video_ctx,
-            [](size_t, void * user_data, mtmd_bitmap ** out_bitmap, char ** out_text) -> int {
-                auto * vctx = static_cast<mtmd_helper_video *>(user_data);
-                char * text = nullptr;
-                int ret = mtmd_helper_video_read_next(vctx, out_bitmap, &text);
-                *out_text = text; // heap-allocated by read_next; freed automatically by mtmd
-                return ret;
-            });
-        mtmd_bitmap_set_is_video(result, true);
-        return {result, video_ctx};
+    auto * video_ctx = video_init(ctx, fname, buf, len, opt.video_params);
+    if (!video_ctx) {
+        LOG_ERR("%s: failed to decode buffer as either image/audio/video\n", __func__);
+        return {nullptr, nullptr};
     }
-
-    // should not reach here
-    return {nullptr, nullptr};
+    mtmd_helper_video_set_id(video_ctx, id); // propagate the hash to the frames
+    auto * result = mtmd_bitmap_init_lazy(ctx,
+        id.empty() ? nullptr : id.c_str(),
+        video_ctx,
+        [](size_t, void * user_data, mtmd_bitmap ** out_bitmap, char ** out_text) -> int {
+            auto * vctx = static_cast<mtmd_helper_video *>(user_data);
+            char * text = nullptr;
+            int ret = mtmd_helper_video_read_next(vctx, out_bitmap, &text);
+            *out_text = text; // heap-allocated by read_next; freed automatically by mtmd
+            return ret;
+        });
+    mtmd_bitmap_set_is_video(result, true);
+    return {result, video_ctx};
 }
 
 mtmd_helper_bitmap_wrapper mtmd_helper_bitmap_init_from_buf(const mtmd_context * ctx, const unsigned char * buf, size_t len, bool placeholder,
@@ -1040,8 +1011,28 @@ static mtmd_helper_video * video_init(const mtmd_context * mctx, const char * pa
     return ctx.release();
 }
 
+#ifdef MTMD_WEBP
+static bool get_static_webp_features(const unsigned char * buf, size_t len, WebPBitstreamFeatures & features) {
+    return WebPGetFeatures(buf, len, &features) == VP8_STATUS_OK && !features.has_animation;
+}
+#endif
+
 static mtmd_bitmap * decode_still_image(const char * path, const unsigned char * buf, size_t len, bool placeholder,
                                         const mtmd_helper_video_init_params & params) {
+#ifdef MTMD_WEBP
+    WebPBitstreamFeatures features;
+    if (get_static_webp_features(buf, len, features)) {
+        if (placeholder) {
+            return mtmd_bitmap_init(features.width, features.height, nullptr);
+        }
+        if (auto * data = WebPDecodeRGB(buf, len, &features.width, &features.height)) {
+            auto * bitmap = mtmd_bitmap_init(features.width, features.height, data);
+            WebPFree(data);
+            return bitmap;
+        }
+    }
+#endif
+
     // an application's decoder may not read images, prefer the built-in one
     mtmd_helper_video_init_params still_params = params;
     if (video_builtin_decoder()) {
@@ -1095,17 +1086,26 @@ int32_t mtmd_helper_get_media_meta(const unsigned char * buf, size_t len, mtmd_h
 
     int nx;
     int ny;
-    int nc;
-    if (len <= INT_MAX && stbi_info_from_memory(buf, (int) len, &nx, &ny, &nc)) {
+    if (wuffs_image_info_from_memory(buf, len, &nx, &ny)) {
         out->type   = MTMD_HELPER_MEDIA_TYPE_IMAGE;
         out->width  = (uint32_t) nx;
         out->height = (uint32_t) ny;
         return 0;
     }
 
-    // webp (not read by stb_image) and video go through the video decoder
-    mtmd_helper_video_init_params params = opt.video_params;
     const bool is_webp = is_webp_file(buf, len);
+#ifdef MTMD_WEBP
+    WebPBitstreamFeatures features;
+    if (is_webp && get_static_webp_features(buf, len, features)) {
+        out->type   = MTMD_HELPER_MEDIA_TYPE_IMAGE;
+        out->width  = features.width;
+        out->height = features.height;
+        return 0;
+    }
+#endif
+
+    // remaining WebP files and video go through the video decoder
+    mtmd_helper_video_init_params params = opt.video_params;
     if (is_webp && video_builtin_decoder()) {
         params.decoder = nullptr; // see decode_still_image()
     }
