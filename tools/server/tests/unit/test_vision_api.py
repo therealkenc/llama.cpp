@@ -4,6 +4,8 @@ import base64
 import requests
 from pathlib import Path
 
+pytestmark = pytest.mark.reuse_server
+
 server: ServerProcess
 
 def get_img_url(id: str) -> str:
