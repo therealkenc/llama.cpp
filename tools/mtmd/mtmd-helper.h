@@ -97,7 +97,7 @@ MTMD_API struct mtmd_helper_bitmap_wrapper mtmd_helper_bitmap_init_from_file(
 
 // helper function to construct a mtmd_bitmap from a buffer containing a file
 // supported formats:
-//     image: jpg, png, gif, bmp (decoded by Wuffs)
+//     image: jpg, png, gif, bmp, tga, pnm (decoded by Wuffs)
 //            static WebP uses libwebp when available. WebP falls back to ffmpeg (MTMD_VIDEO build
 //            with ffmpeg in PATH), or to opt.video_params.decoder if ffmpeg is not built in.
 //     audio: formats supported by miniaudio: wav, mp3, flac
