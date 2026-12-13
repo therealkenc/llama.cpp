@@ -174,7 +174,7 @@ bool server_service::init(const common_params & params,
         return false;
     }
     std::error_code ec;
-    std::filesystem::remove(std::filesystem::u8path(sock), ec); // left by a service that died
+    std::filesystem::remove(fs_path_from_utf8(sock), ec); // left by a service that died
 
     params_service = params;
     params_service.hostnames = { sock };
@@ -323,6 +323,6 @@ void server_service::shutdown() {
     ctx->stop();
     ctx->join();
     std::error_code ec;
-    std::filesystem::remove(std::filesystem::u8path(sock), ec);
+    std::filesystem::remove(fs_path_from_utf8(sock), ec);
     server_service_lock::remove();
 }

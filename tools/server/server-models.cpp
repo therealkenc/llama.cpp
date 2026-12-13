@@ -1460,8 +1460,8 @@ std::string server_models::spawn(const spawn_options & opts) {
     if (!opts.cwd.empty()) {
         for (const char * key : { "LLAMA_ARG_MODEL", "LLAMA_ARG_MMPROJ", "LLAMA_ARG_SPEC_DRAFT_MODEL" }) {
             std::string val;
-            if (preset.get_option(key, val) && !val.empty() && std::filesystem::u8path(val).is_relative()) {
-                preset.set_option(ctx_preset, key, (std::filesystem::u8path(opts.cwd) / std::filesystem::u8path(val)).string());
+            if (preset.get_option(key, val) && !val.empty() && fs_path_from_utf8(val).is_relative()) {
+                preset.set_option(ctx_preset, key, (fs_path_from_utf8(opts.cwd) / fs_path_from_utf8(val)).string());
             }
         }
     }
@@ -1490,7 +1490,7 @@ std::string server_models::spawn(const spawn_options & opts) {
         }
         name = p.model.get_name();
         if (p.model.hf_repo.empty() && p.model.docker_repo.empty() && !p.model.path.empty()) {
-            name = std::filesystem::u8path(p.model.path).stem().string();
+            name = fs_path_from_utf8(p.model.path).stem().string();
         }
         if (name.empty()) {
             throw std::invalid_argument("no model specified, use -m or -hf");
