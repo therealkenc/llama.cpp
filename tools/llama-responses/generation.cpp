@@ -796,14 +796,14 @@ class native_response_state_machine::impl {
         }
     }
 
-    void close_tool(tool_state & tool, const char * status) {
+    void close_tool(tool_state & tool, bool completed) {
         if (tool.done) {
             return;
         }
         response_output_item & item = output_item(tool.response_item_index);
-        item.value["status"]        = status;
-        materialize_tool_item(tool, item, std::string(status) == "completed");
-        if (tool.kind == generation_tool_kind::function) {
+        item.value["status"]        = completed ? "completed" : "incomplete";
+        materialize_tool_item(tool, item, completed);
+        if (completed && tool.kind == generation_tool_kind::function) {
             emit(response_event_type::function_call_arguments_done,
                  {
                      { "output_index", tool.output_index },
@@ -812,7 +812,7 @@ class native_response_state_machine::impl {
                      { "arguments",    tool.value        },
             },
                  tool.item, tool.output_index);
-        } else if (tool.kind == generation_tool_kind::custom) {
+        } else if (completed && tool.kind == generation_tool_kind::custom) {
             emit(response_event_type::custom_tool_call_input_done,
                  {
                      { "output_index", tool.output_index },
@@ -830,11 +830,18 @@ class native_response_state_machine::impl {
         tool.done = true;
     }
 
-    void close_outputs(const char * status) {
-        close_reasoning_item(status);
-        close_message_item(status, !tools.empty());
+    void close_outputs(response_status status) {
+        const bool   completed   = status == response_status::completed;
+        const char * item_status = completed ? "completed" : "incomplete";
+        close_reasoning_item(item_status);
+        close_message_item(item_status, !tools.empty());
         for (tool_state * tool : tools_in_output_order()) {
-            close_tool(*tool, status);
+            // A cutoff can land after valid JSON but before the tool call's closing marker.
+            // Until the parser reports per-call completion, conservatively mark the last
+            // call incomplete and withhold arguments.done, as in upstream #31638.
+            // Use parser order because interleaved deltas can open items in a different order.
+            const bool before_cutoff = status == response_status::incomplete && tool != &tools.rbegin()->second;
+            close_tool(*tool, completed || before_cutoff);
         }
     }
 
@@ -843,8 +850,7 @@ class native_response_state_machine::impl {
                 const std::optional<response_error> & error,
                 common_json                           incomplete_details,
                 std::optional<std::uint64_t>          completed_at) {
-        const char * item_status = status == response_status::completed ? "completed" : "incomplete";
-        close_outputs(item_status);
+        close_outputs(status);
         response.status             = status;
         response.error              = error;
         response.incomplete_details = std::move(incomplete_details);
@@ -872,7 +878,7 @@ class native_response_state_machine::impl {
     }
 
     void apply_one(const generation_failed & update) {
-        close_outputs("incomplete");
+        close_outputs(response_status::failed);
         response.error = update.error;
         emit(response_event_type::error,
              {

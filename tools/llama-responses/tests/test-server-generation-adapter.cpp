@@ -213,8 +213,74 @@ void test_interleaved_namespace_custom_and_local_shell_tools() {
 
     const std::vector<common_json> events = parse_sse(stream);
     CHECK(events_named(events, "response.custom_tool_call_input.delta").size() == 1);
+    CHECK(events_named(events, "response.custom_tool_call_input.done").size() == 1);
     CHECK(events_named(events, "response.function_call_arguments.delta").size() == 2);
+    CHECK(events_named(events, "response.function_call_arguments.done").size() == 1);
     CHECK(events.back().at("response") == snapshot);
+}
+
+void test_truncated_function_call() {
+    common_chat_msg message;
+    message.reasoning_content = "Choose tools.";
+    message.content           = "Checking.";
+    message.tool_calls        = {
+        { "weather", R"({"city":"Paris"})", "weather_id" },
+        { "clock",   R"({"zone":)",         "clock_id"   },
+    };
+
+    native_server_generation_sink sink(fixture_context("cutoff"), "adapter_cutoff", true, nullptr);
+    std::string                   stream = sink.accept(server_generation_message_snapshot{ message });
+    stream += sink.accept(server_generation_incomplete{ fixture_usage(), "max_output_tokens" });
+
+    const auto snapshot = sink.snapshot();
+    const auto events   = parse_sse(stream);
+    const auto items    = events_named(events, "response.output_item.done");
+    const auto args     = events_named(events, "response.function_call_arguments.done");
+    CHECK(snapshot.at("status") == "incomplete");
+    CHECK(snapshot.at("completed_at").is_null());
+    CHECK(snapshot.at("incomplete_details").at("reason") == "max_output_tokens");
+    CHECK(events.back().at("type") == "response.incomplete");
+    CHECK(events.back().at("response") == snapshot);
+    CHECK(items.size() == 4);
+    for (std::size_t i = 0; i < items.size(); ++i) {
+        CHECK(items.at(i).at("output_index") == i);
+        CHECK(items.at(i).at("item") == snapshot.at("output").at(i));
+        CHECK(items.at(i).at("item").at("status") == (i == 3 ? "incomplete" : "completed"));
+    }
+    CHECK(items.at(3).at("item").at("arguments") == message.tool_calls.at(1).arguments);
+    CHECK(args.size() == 1);
+    CHECK(args.at(0).at("item_id") == items.at(2).at("item").at("id"));
+    CHECK(args.at(0).at("output_index") == 2);
+    CHECK(args.at(0).at("arguments") == message.tool_calls.at(0).arguments);
+    CHECK(items.at(2).at("sequence_number") == args.at(0).at("sequence_number").get<std::size_t>() + 1);
+}
+
+void test_interleaved_cutoff_uses_parser_order() {
+    const std::unordered_map<std::string, common_json> metadata = {
+        { "edit", { { "type", "custom" } } },
+    };
+    native_server_generation_sink sink(fixture_context("interleaved_cutoff"), "adapter_interleaved_cutoff", true,
+                                       nullptr, metadata);
+
+    // The last call in the parser snapshot appeared first on the wire.
+    std::string     stream = sink.accept(server_generation_message_deltas{
+        { tool_diff(1, "edit", "edit_id", R"({"input":"partial)"), tool_diff(0, "lookup", "lookup_id", "{}") }
+    });
+    common_chat_msg message;
+    message.tool_calls = {
+        { "lookup", "{}",                   "lookup_id" },
+        { "edit",   R"({"input":"partial)", "edit_id"   },
+    };
+    stream += sink.accept(server_generation_message_snapshot{ message });
+    stream += sink.accept(server_generation_incomplete{ fixture_usage(), "context_limit" });
+    const auto events = parse_sse(stream);
+    const auto items  = events_named(events, "response.output_item.done");
+    CHECK(items.at(0).at("item").at("type") == "custom_tool_call");
+    CHECK(items.at(0).at("item").at("status") == "incomplete");
+    CHECK(items.at(1).at("item").at("status") == "completed");
+    CHECK(events_named(events, "response.custom_tool_call_input.done").empty());
+    CHECK(events_named(events, "response.function_call_arguments.done").size() == 1);
+    CHECK(events.back().at("response").at("incomplete_details").at("reason") == "context_limit");
 }
 
 void test_client_tool_search_projection() {
@@ -642,6 +708,8 @@ void test_translation_failure_poisoning_terminalizes_from_the_last_checkpoint() 
 int main() try {
     test_text_reasoning_reconciliation_and_persistence();
     test_interleaved_namespace_custom_and_local_shell_tools();
+    test_truncated_function_call();
+    test_interleaved_cutoff_uses_parser_order();
     test_client_tool_search_projection();
     test_server_tool_search_projection_is_rejected();
     test_tool_search_metadata_defaults_to_client_execution();
