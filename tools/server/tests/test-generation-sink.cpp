@@ -63,7 +63,7 @@ void test_final_mapping() {
     final.n_prompt_tokens       = 41;
     final.n_prompt_tokens_cache = 11;
     final.n_decoded             = 7;
-    final.stop                  = STOP_TYPE_LIMIT;
+    final.stop                  = STOP_TYPE_LIMIT_TOKEN;
 
     common_chat_msg_diff text;
     text.content_delta = "answer";
@@ -83,6 +83,15 @@ void test_final_mapping() {
     CHECK(incomplete.usage.cached_input_tokens == 11);
     CHECK(incomplete.usage.output_tokens == 7);
     CHECK(server_generation_update_is_terminal(updates.at(3)));
+
+    const auto check_limit = [&final](stop_type stop, const char * reason) {
+        final.stop         = stop;
+        const auto limited = server_generation_updates_from_result(final, false);
+        CHECK(std::get<server_generation_incomplete>(limited.at(2)).reason == reason);
+    };
+    check_limit(STOP_TYPE_LIMIT_CONTEXT, "context_limit");
+    check_limit(STOP_TYPE_LIMIT_INDENTATION, "indentation_limit");
+    check_limit(STOP_TYPE_LIMIT_TIME, "time_limit");
 
     final.stop = STOP_TYPE_EOS;
     updates    = server_generation_updates_from_result(final, false);

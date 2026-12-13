@@ -534,7 +534,7 @@ struct responses_termination {
     const char * event()  const { return incomplete ? "response.incomplete" : "response.completed"; }
 };
 
-static const char * responses_incomplete_reason(stop_type stop) {
+const char * responses_incomplete_reason(stop_type stop) {
     switch (stop) {
         case STOP_TYPE_LIMIT_TOKEN:       return "max_output_tokens";
         case STOP_TYPE_LIMIT_CONTEXT:     return "context_limit";

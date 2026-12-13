@@ -55,6 +55,8 @@ enum stop_type {
     STOP_TYPE_LIMIT_TIME,        // Generation time limit reached at a newline.
 };
 
+const char * responses_incomplete_reason(stop_type stop);
+
 enum server_control_action {
     SERVER_CONTROL_ACTION_NONE,
     SERVER_CONTROL_ACTION_REASONING_END,

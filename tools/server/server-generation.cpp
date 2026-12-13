@@ -110,10 +110,10 @@ std::vector<server_generation_update> server_generation_updates_from_result(cons
         }
         updates.emplace_back(server_generation_message_snapshot{ std::move(snapshot) });
         const server_generation_usage usage = generation_usage(*final);
-        if (final->stop == STOP_TYPE_LIMIT) {
+        if (const char * reason = responses_incomplete_reason(final->stop)) {
             updates.emplace_back(server_generation_incomplete{
                 usage,
-                "max_output_tokens",
+                reason,
             });
         } else {
             updates.emplace_back(server_generation_completed{
