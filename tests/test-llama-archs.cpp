@@ -213,16 +213,17 @@ static std::vector<llama_token> get_tokens(const uint32_t n_tokens, const uint32
 
 // a CPU buffer type that is not host memory, e.g. experts read from a file on demand
 // the base cannot be dereferenced, so a read through tensor->data crashes; the data is only accessible with set_tensor/get_tensor
-static constexpr uintptr_t NON_HOST_BASE = 0x1000;
+static void * const NON_HOST_BASE = reinterpret_cast<void *>(0x1000);
 
 static uint8_t * non_host_data(ggml_backend_buffer_t buffer, const ggml_tensor * tensor, size_t offset) {
-    return (uint8_t *) buffer->context + ((uintptr_t) tensor->data - NON_HOST_BASE) + offset;
+    const uintptr_t tensor_offset = reinterpret_cast<uintptr_t>(tensor->data) - reinterpret_cast<uintptr_t>(NON_HOST_BASE);
+    return static_cast<uint8_t *>(buffer->context) + tensor_offset + offset;
 }
 
 static ggml_backend_buffer_type_t non_host_buffer_type() {
     static ggml_backend_buffer_i buffer_iface = {
         /* .free_buffer   = */ [](ggml_backend_buffer_t buffer) { free(buffer->context); },
-        /* .get_base      = */ [](ggml_backend_buffer_t) { return (void *) NON_HOST_BASE; },
+        /* .get_base      = */ [](ggml_backend_buffer_t) { return NON_HOST_BASE; },
         /* .init_tensor   = */ nullptr,
         /* .memset_tensor = */ [](ggml_backend_buffer_t buffer, ggml_tensor * tensor, uint8_t value, size_t offset, size_t size) {
             memset(non_host_data(buffer, tensor, offset), value, size);
