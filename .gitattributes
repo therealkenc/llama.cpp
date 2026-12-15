@@ -2,3 +2,4 @@
 tools/llama-responses/prompts/codex-base-instructions.md whitespace=-trailing-space
 vendor/wuffs/wuffs-v0.4.c linguist-generated=true -diff
 vendor/miniaudio/miniaudio.h linguist-generated=true
+tests/pre-tokenizer/** linguist-generated=true
