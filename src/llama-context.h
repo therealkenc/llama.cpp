@@ -63,6 +63,8 @@ struct llama_context {
     const llama_model   & get_model()   const;
     const llama_cparams & get_cparams() const;
 
+    bool uses_kv_rows() const { return kv_rows_active; }
+
     ggml_backend_sched_t get_sched() const;
 
     uint32_t n_ctx()     const;
@@ -217,6 +219,11 @@ struct llama_context {
 
     llama_test_moe_cache_borrow_info moe_cache_borrow_info(ggml_backend_dev_t dev) const;
 
+    size_t moe_cache_borrow_size(ggml_backend_dev_t dev) const;
+
+    // whether this context allows sched_shared_parent, as the parent or as the child
+    bool sched_shareable() const;
+
     //
     // training
     //
@@ -352,6 +359,7 @@ private:
     const llama_model & model;
 
     llama_cparams cparams;
+    bool kv_rows_active = false;
 
     llama_adapter_cvec_ptr  cvec;
     llama_adapter_loras_ptr loras;
