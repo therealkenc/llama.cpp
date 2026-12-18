@@ -2,6 +2,7 @@
 
 #include "llama-arch.h"
 #include "llama-ext.h"
+#include "llama-graph.h"
 #include "llama-hparams.h"
 #include "llama-impl.h"
 #include "llama-mmap.h"
@@ -3697,6 +3698,29 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params, 
     return res;
 }
 
+static bool qwen4_match_decode(const llama_model & model) {
+    static const bool enabled = [] {
+        const char * value = getenv("LLAMA_QWEN4_VERIFY");
+        return value && std::strcmp(value, "1") == 0;
+    }();
+    return enabled && model.arch == LLM_ARCH_QWEN4EXP;
+}
+
+int32_t llama_model_limit_draft(const llama_model * model, int32_t n_past, int32_t n_draft) {
+    if (!qwen4_match_decode(*model) || model->hparams.indexer_kpool == 0) {
+        return n_draft;
+    }
+    // kpool_pad() reserves one unused pool and rounds to 64. The first
+    // position in this verification batch includes the last sampled token.
+    const int64_t stride = int64_t(64) * model->hparams.indexer_kpool;
+    const int64_t first  = int64_t(n_past) + 1;
+    const int64_t next   = (first / stride + 1) * stride;
+    if (next < model->hparams.indexer_top_k) {
+        n_draft = std::min(n_draft, int32_t(next - first - 1));
+    }
+    return n_draft;
+}
+
 ggml_cgraph * llama_model::build_graph(const llm_graph_params & params) const {
     std::unique_ptr<llm_graph_context> llm = build_arch_graph(params);
 
@@ -3721,7 +3745,35 @@ ggml_cgraph * llama_model::build_graph(const llm_graph_params & params) const {
 
     llm->res->set_outputs(params);
 
-    return llm->res->get_gf();
+    ggml_cgraph * gf = llm->res->get_gf();
+
+    // Experimental single-sequence Qwen4 control. Short token batches with
+    // every row requested include both verification and teacher forcing.
+    // Ordinary last-logit prompt chunks and the MTP graph stay untouched.
+    if (qwen4_match_decode(*this) && params.gtype != LLM_GRAPH_TYPE_DECODER_MTP &&
+            params.cparams.n_seq_max == 1 && params.ubatch.n_seqs_unq == 1 &&
+            params.ubatch.token && !params.ubatch.is_mixed() &&
+            params.n_outputs == params.ubatch.n_tokens && params.n_outputs >= 1 && params.n_outputs <= 8) {
+        for (int i = 0, n = ggml_graph_n_nodes(gf); i < n; ++i) {
+            ggml_tensor * node = ggml_graph_node(gf, i);
+            // When QSA starts dropping pools, tie breaking must also be stable
+            // on the serial side. Preserve all other width-one operations.
+            const bool select = node->op == GGML_OP_TOP_K && node->src[0]->op == GGML_OP_LIGHTNING_INDEXER;
+            const bool verify = params.n_outputs > 1 &&
+                (node->op == GGML_OP_MUL_MAT || node->op == GGML_OP_ROPE ||
+                 node->op == GGML_OP_LIGHTNING_INDEXER || node->op == GGML_OP_FLASH_ATTN_EXT);
+            if (select || verify) {
+                node->flags |= GGML_TENSOR_FLAG_MATCH_DECODE;
+            }
+            // Fused expert projections may write the GLU result directly.
+            // The expert list is shared by fused and unfused launches.
+            if (params.n_outputs > 1 && node->op == GGML_OP_MUL_MAT_ID) {
+                node->src[2]->flags |= GGML_TENSOR_FLAG_MATCH_DECODE;
+            }
+        }
+    }
+
+    return gf;
 }
 
 

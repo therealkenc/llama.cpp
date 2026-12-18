@@ -62,6 +62,38 @@ if (BUILD_SHARED_LIBS)
 endif()
 
 if (LLAMA_BUILD_TESTS)
+    # Fork-only verifier tests. test-llama-archs skips Qwen4 on WebGPU.
+    if (TARGET test-llama-archs AND NOT GGML_WEBGPU)
+        set(qwen4_dir "${CMAKE_CURRENT_BINARY_DIR}/qwen4-test")
+        file(MAKE_DIRECTORY "${qwen4_dir}")
+        add_test(NAME test-qwen4-generate COMMAND test-llama-archs -a qwen4exp -s 123 -o "${qwen4_dir}")
+        set_tests_properties(test-qwen4-generate PROPERTIES FIXTURES_SETUP qwen4-model)
+
+        add_executable(test-qwen4-verify tests/test-qwen4-verify.cpp)
+        add_dependencies(test-qwen4-verify test-llama-archs)
+        target_include_directories(test-qwen4-verify PRIVATE ${PROJECT_SOURCE_DIR}/src)
+        target_link_libraries(test-qwen4-verify PRIVATE llama)
+        target_compile_features(test-qwen4-verify PRIVATE cxx_std_17)
+        foreach(enabled IN ITEMS 0 1)
+            add_test(NAME test-qwen4-verify-${enabled}
+                COMMAND test-qwen4-verify "${qwen4_dir}/qwen4exp-moe.gguf" ${enabled})
+            set_tests_properties(test-qwen4-verify-${enabled} PROPERTIES
+                ENVIRONMENT "LLAMA_QWEN4_VERIFY=${enabled}" FIXTURES_REQUIRED qwen4-model LABELS "main;behavior")
+        endforeach()
+    endif()
+
+    if (TARGET ggml-cuda AND NOT GGML_BACKEND_DL)
+        find_package(CUDAToolkit QUIET)
+        if (TARGET CUDA::cudart)
+            add_executable(test-qwen4-verify-cuda tests/test-qwen4-verify-cuda.cpp)
+            target_link_libraries(test-qwen4-verify-cuda PRIVATE ggml ggml-cuda
+                $<IF:$<BOOL:${GGML_STATIC}>,CUDA::cudart_static,CUDA::cudart>)
+            target_compile_features(test-qwen4-verify-cuda PRIVATE cxx_std_17)
+            add_test(NAME test-qwen4-verify-cuda COMMAND test-qwen4-verify-cuda)
+            set_tests_properties(test-qwen4-verify-cuda PROPERTIES SKIP_RETURN_CODE 77 LABELS "main;backend")
+        endif()
+    endif()
+
     add_executable(test-llama-responses-foundation
         tests/test-codex-models.cpp
         tests/test-foundation.cpp

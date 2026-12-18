@@ -4,6 +4,7 @@
 #include "common-reduce.cuh"
 #include "common-fastdiv.cuh"
 #include "common-math.cuh"
+#include "ggml.h"
 #include "mmvq.cuh"
 #include "convert.cuh"
 #include "quantize.cuh"
@@ -802,7 +803,7 @@ static __global__ void mul_mat_vec_q(
     ggml_cuda_pdl_sync();
     sample_dst = blockIdx.z;
     if (ncols_dst == 1 && ids) {
-        const int32_t id = shared_expert ? 0 : ids[channel_dst];
+        const int32_t id = shared_expert ? 0 : ids[channel_dst + sample_dst * ids_stride];
         if (id < 0) {
             // a negative id skips the expert, its rows of the result are zero
             if (threadIdx.y == 0 && threadIdx.x < rows_per_cuda_block && (rows_per_cuda_block == 1 || uint32_t(row0 + threadIdx.x) < nrows_dst)) {
@@ -1794,6 +1795,35 @@ void ggml_cuda_mul_mat_vec_q(
     const int64_t stride_channel_y   = ids ? s11  : s12;
 
     const int64_t ids_stride = ids ? ids->nb[1] / ggml_type_size(ids->type) : 0;
+
+    // A warp covers 512 Q6_K inputs per iteration on NVIDIA. For longer rows,
+    // run each token as a one-column sample to preserve the single-token reduction.
+    // Expert biases and fused shared outputs lack the required sample stride.
+    if (ids && (ids->flags & GGML_TENSOR_FLAG_MATCH_DECODE) && src0->type == GGML_TYPE_Q6_K &&
+            ne00 > 512 && ncols_dst > 1 && ncols_dst <= 8 &&
+            (!fusion || (!fusion->shared_up && !fusion->x_bias && !fusion->gate_bias))) {
+        const int64_t nsamples_dst = ncols_dst;
+        mul_mat_vec_q_switch_type(
+            src0->data, src0->type, src1_q8_1_d, ids_d, fusion_local, dst_d, dst->type, ne00,
+            ne01, 1, ne0, s01, stride_col_y, stride_col_dst,
+            ne02, nchannels_y, nchannels_dst, s02, stride_channel_y, stride_channel_dst,
+            1, nsamples_dst, s03, stride_col_y, stride_col_dst, ids_stride, stream);
+        return;
+    }
+
+    // Keep the short-row four-warp reduction. Quantize once and batch independent
+    // groups of columns along the sample axis, sharing the same weight matrix.
+    if ((dst->flags & GGML_TENSOR_FLAG_MATCH_DECODE) && !ids && !fusion &&
+            ne02 == 1 && ne03 == 1 && ne12 == 1 && ne13 == 1 && ncols_dst > 4 && ncols_dst <= 8 &&
+            src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32) {
+        const int cols = ncols_dst % 2 == 0 ? ncols_dst / 2 : 1;
+        mul_mat_vec_q_switch_type(
+            src0->data, src0->type, src1_q8_1_d, nullptr, fusion_local, dst_d, dst->type, ne00,
+            ne01, cols, ne0, s01, stride_col_y, stride_col_dst,
+            ne02, nchannels_y, nchannels_dst, s02, stride_channel_y, stride_channel_dst,
+            1, ncols_dst / cols, s03, cols * stride_col_y, cols * stride_col_dst, 0, stream);
+        return;
+    }
 
     mul_mat_vec_q_switch_type(
         src0->data, src0->type, src1_q8_1_d, ids_d, fusion_local, dst_d, dst->type, ne00,

@@ -27,6 +27,13 @@ Record the current slice's design, decisions, measurements, and newly discovered
 work here. Keep these notes until the slice lands; then promote the durable
 parts to `notes.md` or `completed.md` rather than deleting the reasoning.
 
+The separate [Qwen4 Vancouver sprint](qwen4-vancouver-sprint.md) tracks
+how prompt batching and speculative verification affect target inference.
+Its [results](qwen4-vancouver-results.md) include the SGLang comparison,
+controlled weight changes and paired accuracy tests. The
+[verification experiment](qwen4-vancouver-invariance.md) tracks the
+opt-in CUDA changes and regression results.
+
 ## Delivery roadmap
 
 ### Phase 3.6: deferred namespace loading, tool search, and Responses Lite ✅

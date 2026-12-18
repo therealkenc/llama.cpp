@@ -899,7 +899,7 @@ static void rms_norm_mul_rope_cuda(
         const float * freq_factors,
         const mrope_sections sections,
         const int64_t * row_indices, const int set_rows_stride,
-        const bool is_neox, const bool is_mrope, const bool is_imrope, cudaStream_t stream) {
+        const bool is_neox, const bool is_mrope, const bool is_imrope, const bool match_decode, cudaStream_t stream) {
     GGML_ASSERT(ncols % 2 == 0);
 
     const dim3 blocks_num(nrows, MIN(nchannels, UINT16_MAX), MIN(nsamples, UINT16_MAX));
@@ -940,7 +940,7 @@ static void rms_norm_mul_rope_cuda(
     } else if (ncols <= 4 * WARP_SIZE) {
         launch_block(std::integral_constant<int, 2 * WARP_SIZE>{}, std::true_type{});
     } else if (ncols <= 8 * WARP_SIZE) {
-        if (nchannels == 1 && nsamples == 1) {
+        if ((nchannels == 1 || match_decode) && nsamples == 1) {
             launch_block(std::integral_constant<int, 256>{}, std::true_type{});
         } else {
             launch_block(std::integral_constant<int, 2 * WARP_SIZE>{}, std::true_type{});
@@ -1036,7 +1036,8 @@ void ggml_cuda_op_rms_norm_mul_rope_fused(ggml_backend_cuda_context & ctx,
             (const float *) mul_src->data, mul_s01, mul_s02, mul_s03,
             mul_src->ne[0], mul_src->ne[1], mul_src->ne[2], mul_src->ne[3],
             n_dims, pos, freq_scale, freq_base, ext_factor, attn_factor, corr_dims,
-            freq_factors, sections, row_indices, set_rows_stride, is_neox, is_mrope, is_imrope, stream);
+            freq_factors, sections, row_indices, set_rows_stride, is_neox, is_mrope, is_imrope,
+            (rope->flags & GGML_TENSOR_FLAG_MATCH_DECODE) != 0, stream);
     };
 
     if (x->type == GGML_TYPE_F32 && dst_type == GGML_TYPE_F32) {

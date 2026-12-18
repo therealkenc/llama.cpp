@@ -627,6 +627,10 @@ struct server_slot {
             n_draft_max = std::min(n_draft_max, n_remaining() - 1);
         }
 
+        if (llama_n_seq_max(ctx_tgt) == 1) {
+            n_draft_max = llama_model_limit_draft(llama_get_model(ctx_tgt), prompt.n_tokens(), n_draft_max);
+        }
+
         SLT_DBG(*this, "max possible draft: %d\n", n_draft_max);
 
         return n_draft_max;

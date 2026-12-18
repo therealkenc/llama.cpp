@@ -5,6 +5,7 @@
 #include "common-launch.cuh"
 #include "common-fastdiv.cuh"
 #include "common-math.cuh"
+#include "ggml.h"
 #include "convert.cuh"
 #include "cp-async.cuh"
 #include "mma.cuh"
@@ -1004,10 +1005,14 @@ void launch_fattn(
         // If ntiles_total % blocks_per_wave != 0 then some efficiency is lost due to tail effects.
         // Test whether parallel_blocks can be set to a higher value for better efficiency.
         const int blocks_per_wave = nsm * max_blocks_per_sm;
+        // QSA verification packs one query per slice. Choose the same split
+        // count as decoding one slice while launching all slices together.
+        const bool match_decode = (dst->flags & GGML_TENSOR_FLAG_MATCH_DECODE) && kv_rows && Q->ne[1] == 1;
+        const int tiles_for_split = match_decode ? ntiles_dst / Q->ne[3] : ntiles_dst;
         int nwaves_best = 0;
         int efficiency_percent_best = 0;
         for (int parallel_blocks_test = parallel_blocks; parallel_blocks_test <= ntiles_KV; ++parallel_blocks_test) {
-            const int nblocks_total = ntiles_dst * parallel_blocks_test;
+            const int nblocks_total = tiles_for_split * parallel_blocks_test;
             const int nwaves = (nblocks_total + blocks_per_wave - 1) / blocks_per_wave;
             const int efficiency_percent = 100 * nblocks_total / (nwaves*blocks_per_wave);
 

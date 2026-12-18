@@ -1,5 +1,7 @@
+#include "common.cuh"
 #include "common-arch.cuh"
 #include "common-context.cuh"
+#include "ggml.h"
 #include "mm.cuh"
 #include "convert.cuh"
 #include "fp8.cuh"
@@ -10,6 +12,7 @@
 #include "mmvf.cuh"
 #include "mmvq.cuh"
 
+#include <algorithm>
 #include <cctype>
 #include <cstring>
 
@@ -464,9 +467,13 @@ static bool ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
     const int warp_size = ggml_cuda_info().devices[ctx.device].warp_size;
 
     // from a per-type number of src1 columns up to 24, few-row MMQ is faster than MMVF (F8_E4M3), MMVQ and MMQ
-    const bool use_mmq_few = ggml_cuda_should_use_mmq_few(src0, src1, nullptr, dst, cc);
+    const bool match_decode = (dst->flags & GGML_TENSOR_FLAG_MATCH_DECODE) && cc == GGML_CUDA_CC_BLACKWELL &&
+        ne11 >= 2 && ne11 <= std::min(MMVQ_MAX_BATCH_SIZE, MMVF_MAX_BATCH_SIZE) && ne12 == 1 && ne13 == 1 &&
+        src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32 && !scale_fold;
+    const int64_t dispatch_width = match_decode ? 1 : ne11;
+    const bool use_mmq_few = !match_decode && ggml_cuda_should_use_mmq_few(src0, src1, nullptr, dst, cc);
 
-    if (!use_mmq_few && ggml_cuda_should_use_mmvf(src0, src1->type, dst->type, cc, warp_size, ne11, /*mul_mat_id =*/ false, ne12*ne13)) {
+    if (!use_mmq_few && ggml_cuda_should_use_mmvf(src0, src1->type, dst->type, cc, warp_size, dispatch_width, /*mul_mat_id =*/ false, ne12*ne13)) {
         // The custom vector kernel can be used over batched cuBLAS GEMM.
         // But this is only faster for GPUs without tensor cores or with a thin src0 matrix (particularly KQV in attention)
         ggml_cuda_mul_mat_vec_f(ctx, src0, src1, nullptr, dst);
@@ -497,7 +504,7 @@ static bool ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
         ggml_cuda_mul_mat_f(ctx, src0, src1, nullptr, dst);
         return false;
     }
-    if (!use_mmq_few && ggml_cuda_should_use_mmvq(src0->type, cc, ne11)) {
+    if (!use_mmq_few && ggml_cuda_should_use_mmvq(src0->type, cc, dispatch_width)) {
         const bool fold = scale_fold && ggml_cuda_should_fuse_mul_mat_vec_q(dst);
         ggml_cuda_mul_mat_vec_q(ctx, src0, src1, nullptr, dst, fold ? &fusion : nullptr);
         return fold;

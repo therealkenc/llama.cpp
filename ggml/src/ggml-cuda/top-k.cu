@@ -1,5 +1,6 @@
 #include "common-context.cuh"
 #include "common-reduce.cuh"
+#include "ggml.h"
 #include "argsort.cuh"
 #include "top-k.cuh"
 
@@ -346,6 +347,13 @@ void ggml_cuda_op_top_k(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
     const bool bitonic_few_rows = nrows > GGML_CUDA_TOP_K_NROWS_THRESHOLD &&
                                   ncols <= GGML_CUDA_TOP_K_NCOLS_THRESHOLD_BITONIC_FEW_ROWS &&
                                   nrows <= ggml_cuda_info().devices[device].nsm;
+
+    // QSA needs a reproducible set of pools. The radix gather resolves
+    // cutoff ties by column even when the scores have many exact zeros.
+    if ((dst->flags & GGML_TENSOR_FLAG_MATCH_DECODE) && ncols > k) {
+        top_k_radix_cuda(pool, src0_d, dst_d, ncols, nrows, k, stream);
+        return;
+    }
 
     if (bitonic_short || bitonic_few_rows) {
         // the padded row must fit in shared memory
