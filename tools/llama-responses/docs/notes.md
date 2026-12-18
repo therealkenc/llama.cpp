@@ -785,11 +785,11 @@ to preserve; raw additive line count is not the concern.
 
 ### Linting policy
 
-Follow [`linter.md`](linter.md): keep touched upstream files free of VS Code
-Problems while minimizing the upstream diff; use the repository's
-`.clang-tidy` standard for code we own. These are different validation targets.
-The policy records the clangd/clang-tidy distinction and supersedes the former
-requirement that every touched upstream file be standalone-tidy clean.
+Follow [`linter.md`](linter.md) across the fork. Every change must avoid new
+diagnostics. Only core `/v1/responses` work requires clearing existing VS Code
+Problems in files we intentionally touch. For other work, including Qwen4
+verification, leave inherited findings alone to minimize upstream merge
+conflicts. Use the repository's `.clang-tidy` for C++ code we own.
 
 Responses-specific server conversion tests belong in
 `test-llama-responses-server-chat`, not the large upstream `test-chat` target.

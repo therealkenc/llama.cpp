@@ -1,46 +1,48 @@
 # Linting and upstream merge discipline
 
-Policy clarified: 2026-11-12.
+Updated 2026-12-17.
 
-The Responses work is still WIP, but complete enough that we are not actively
-developing it at present. We regularly merge upstream so the fork does not
-drift. Small differences in upstream files have a recurring maintenance cost.
+The fork now includes work beyond core `/v1/responses`. We lint our changes to
+catch mistakes. We also merge upstream regularly, so every unrelated cleanup
+in an upstream file can cost us another conflict.
 
-## Goals
+## Which rule applies?
 
-- Keep as light a touch as practical on upstream files.
-- Do not introduce problems in our own code or regress upstream behavior.
-- When we intentionally touch an upstream file, leave it free of diagnostics
-  in VS Code's Problems view under the normal project/editor configuration.
-- For new files and code we own, follow upstream's `.clang-tidy` configuration.
-  There is no upstream merge friction to justify a weaker standard there.
+**Across the fork, fix every diagnostic our changes introduce.** The purpose
+of the change determines whether to clean up existing findings in a file.
 
-The first two goals can pull in different directions. Make the smallest change
-that preserves correct behavior and keeps the editor useful. A touched upstream
-file does not have to satisfy every standalone clang-tidy check just because we
-worked on it.
+- **Core `/v1/responses` work only.** Leave each intentionally modified file
+  free of VS Code Problems under the normal project configuration. Fix existing
+  editor diagnostics in those files too, keeping fixes local and preserving
+  behavior. Keep fork-owned Responses code clean under standalone clang-tidy
+  too. Upstream files may still have standalone clang-tidy findings.
+- **Other fork work, including Qwen4 verification.** Fix diagnostics caused by
+  our change, including any reported on unchanged lines. Leave pre-existing
+  diagnostics alone. For example, changing the draft limit in
+  `server-context.cpp` does not justify adding braces to unrelated upstream code.
 
-## Upstream files: when in Rome
+When attribution is unclear, compare diagnostics before and after the change
+using the same tools, configuration and compile commands. Compare the findings
+themselves, since a new warning can replace an old one without changing the
+count. Report any inherited findings separately.
+
+## Upstream files
 
 Preserve upstream's conventions, include ordering, formatting, and use of
-transitive includes when they build correctly and do not cause editor Problems.
-Keep additions required by our functionality or demonstrated diagnostics. A
-general preference for explicit includes is not, by itself, a reason to carry
-an upstream diff.
+transitive includes where practical. Keep edits to the minimum needed for
+correct behavior and the applicable lint rule. Avoid whole-file formatting,
+automatic include cleanup and unrelated changes to upstream headers.
 
-Fix existing Problems in a file we intentionally modify, including diagnostics
-in inherited code. Keep those fixes local and behavior-preserving. Do not
-reformat the whole file, run automatic include cleanup over it, or expand the
-task into cleaning untouched upstream headers. Real correctness defects still
-deserve fixes whether or not a linter notices them.
+Real correctness defects still deserve attention regardless of when a
+diagnostic first appeared.
 
 ## Code we own
 
-For new code and files owned by this fork, including the Responses module, use
-the repository's `.clang-tidy` as the linting standard. Prefer explicit
-dependencies and fix applicable diagnostics. Run standalone clang-tidy with
-`build/compile_commands.json`; restrict header diagnostics to headers we own or
-intentionally changed. Untouched upstream dependencies do not expand the work.
+Use the repository's `.clang-tidy` for C++ code we own across the fork.
+Prefer explicit dependencies and keep new files clean. For existing files,
+apply the scope above. Run standalone clang-tidy with
+`build/compile_commands.json` and restrict header diagnostics to headers we
+own or intentionally changed.
 
 A suppression needs a concrete reason that the diagnostic is inapplicable and
 an adjacent comment explaining that reason. Do not suppress real defects or
@@ -59,8 +61,8 @@ Its `Diagnostics.MissingIncludes` setting defaults to `None`. Enabling
 `MissingIncludes: Strict` would expose additional missing-direct-include
 Problems; it is not enabled in our current editor configuration.
 
-This explained the `server.cpp` investigation: removing `<cstdio>` still
-compiled because `common.h` includes it. Standalone clang-tidy warned about
+In the Responses investigation, `server.cpp` still compiled after removing
+`<cstdio>` because `common.h` includes it. Standalone clang-tidy warned about
 `fprintf`, while the editor showed no additional Problem. The existing three
 Problems concerned braces, a method that could be `const`, and an unnamed
 parameter. Those editor diagnostics were the cleanup target.
