@@ -80,8 +80,10 @@ I checked the downloaded BF16 table against the publisher’s SHA-256, dequantiz
 | Sample | IQ4_NL relative error | Q8_0 relative error |
 |---|---:|---:|
 | 2,048 rows stratified across the table | 7.610% | 0.536% |
-| 416 prompt lookups, counting repeats | 7.592% | 0.532% |
-| 64 lookups for the four tokens through “Vancouver is an” | 7.619% | 0.539% |
+| 416 prompt lookups, counting repeats | 7.578% | 0.533% |
+| 64 lookups for the four tokens through “Vancouver is an” | 7.594% | 0.536% |
+
+Correction, 18 December 2026. The original diagnostic copied two head sizes incorrectly. It now reads the head sizes and offsets directly from the first target shard. The two prompt-specific error estimates above have been recomputed. The 2,048-row sample, byte-match result and server measurements are unchanged.
 
 Error is the L2 norm of the difference divided by the BF16 norm. The ratio on the broad sample is about 14 to 1. A byte-for-byte match checks the stored data at these rows. It does not certify every computation that consumes the rows.
 
@@ -134,4 +136,20 @@ The first series used the guide’s automatic fitting with four slots. The serve
 
 A precision swap changes inputs to the model and can also change the implementation that handles them. A more faithful table can move this particular input toward a bad continuation. These runs do not identify a particular expert or kernel responsible for this sensitivity.
 
-The verifier question holds those inputs and formats fixed. On the earlier upstream Q8_0 table plus Q8_0 KV test, merely changing the built-in MTP limit from two to three changed the raw probability of “ a” at this same history from 23.33% to 71.33%. The serial value was 18.70%. The experimental patch aims to match the serial target even when it is factually wrong. None of the Engram comparison runs used that patch.
+The verifier question holds those inputs and formats fixed. On the earlier upstream Q8_0 table plus Q8_0 KV test, merely changing the built-in MTP limit from two to three changed the raw probability of “ a” at this same history from 23.33% to 71.33%. The serial value was 18.70%. The experimental patch aims to match the serial target even when it is factually wrong. The six original Engram comparisons used unmodified upstream code.
+
+## Follow-up on 18 December 2026 · Hold the table reader fixed
+
+The **values alone reproduced the swing**. I used the merged fork at `3c89a48b0`, one slot, 4,096 context, the same Unsloth XL target, Q8_0 KV, thinking off, no prompt reuse, no drafting and `LLAMA_QWEN4_VERIFY=1`. I forced the four token IDs for “Vancouver is an” and recorded the target’s top ten before sampling at each of the first five positions. The fourth row scores “ an” given “Vancouver is”. The fifth scores “ integral” given “Vancouver is an”.
+
+I gathered the 440 distinct Engram rows needed for the 26 prompt tokens and four forced tokens. I expanded each table’s rows to FP32 outside the server. In a single process I then changed just those values in a temporary, CPU-mapped FP32 table between requests. The same lookup implementation reproduced all five score records exactly for each native file. This rules out the need for a Q8_0-specific lookup bug to explain this example.
+
+| Values for prompt rows | Values for generated prefix rows | P(“ an”) | P(“ integral” given “ an”) |
+|---|---|---:|---:|
+| BF16 | BF16 | 3.25% | 8.68% |
+| Q8_0 | BF16 | 1.66% | 11.31% |
+| BF16 | Q8_0 | 3.34% | 17.90% |
+| Q8_0 | Q8_0 | 80.19% | 89.24% |
+| IQ4_NL | IQ4_NL | 0.55% | 61.54% |
+
+Neither partial Q8_0 swap reproduced the effect. Even moving in **one direction** from BF16 toward Q8_0 gave a nonmonotonic response. At 37.5%, 50% and 68.75% of the way between those vectors, P(“ an”) was 58.83%, 0.62% and 78.86%. IQ4_NL rounds in a different direction. The size of the error in the table alone cannot predict the preferred continuation. These measurements do not identify the downstream operation or an individual expert responsible for amplification.
