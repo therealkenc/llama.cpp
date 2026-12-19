@@ -45,7 +45,7 @@ static fs::path get_cache_directory() {
             {HOME_DIR,                fs::path(".cache") / "huggingface" / "hub"}
         };
         for (const auto & entry : entries) {
-            if (fs::path base = fs_path_from_utf8(common_get_env(entry.var)); !base.empty()) {
+            if (fs::path base = common_get_env(entry.var); !base.empty()) {
                 return entry.path.empty() ? base : base / entry.path;
             }
         }
@@ -242,7 +242,7 @@ static std::string get_repo_commit(const std::string & repo_id,
                 LOG_WRN("%s: skip invalid commit: %s\n", __func__, _commit.c_str());
                 continue;
             }
-            const fs::path candidate = fs_path_from_utf8(_name);
+            const fs::path candidate = _name;
 
             if (!is_valid_subpath(refs_path, candidate)) {
                 LOG_WRN("%s: skip invalid branch: %s\n", __func__, _name.c_str());
@@ -317,7 +317,7 @@ hf_files get_repo_files(const std::string & repo_id,
             file.repo_id = repo_id;
             file.path = item["path"].get<std::string>();
 
-            const fs::path subpath = fs_path_from_utf8(file.path);
+            const fs::path subpath = file.path;
 
             if (!is_valid_subpath(commit_path, subpath)) {
                 LOG_WRN("%s: skip invalid path: %s\n", __func__, file.path.c_str());
@@ -449,8 +449,8 @@ std::string finalize_file(const hf_file & file, const std::function<bool()> & ke
     static std::atomic<bool> symlinks_disabled{false};
 
     std::error_code ec;
-    fs::path local_path = fs_path_from_utf8(file.local_path);
-    fs::path final_path = fs_path_from_utf8(file.final_path);
+    fs::path local_path = file.local_path;
+    fs::path final_path = file.final_path;
 
     if (local_path == final_path || fs::exists(final_path, ec)) {
         return file.final_path;
