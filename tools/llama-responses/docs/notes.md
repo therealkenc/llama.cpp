@@ -396,9 +396,9 @@ context limits, modalities, and request options. Merely accepting Responses
 requests is enough for a basic turn, but it is not enough for deterministic
 Codex behavior.
 
-The catalog policy applies to `qwen4-35b-a3b-local` on the canonical deployment.
-The route seam can already inspect other downstream catalog shapes, but heterogeneous capability
-policy, multi-model dispatch, and router resource affinity belong to Phase 7.
+The catalog reads each model's capabilities from the server. Changing
+`--alias` changes its identifier and display name. The model's chat template
+and active projector determine its capabilities.
 
 The public Codex configuration supports custom providers with a `base_url` and
 `wire_api = "responses"`. Codex also implements a private model-catalog
@@ -484,20 +484,22 @@ The current projection uses the following policies:
 
 | Codex field | Source or policy |
 | --- | --- |
-| `slug` | llama-server's model `id`, including the configured `--alias`. |
+| `slug`, `display_name` | llama-server's model `id`, including the configured `--alias`. |
 | `context_window`, `max_context_window` | Actual loaded `data[].meta.n_ctx`; omitted when an unloaded router entry cannot report it. The two values are equal so a Codex config override cannot exceed the runtime. |
-| `input_modalities` | Router `architecture.input_modalities`, or `text` plus `image` for the known single-model Qwen+mmproj alias; otherwise explicit `text`. The generic single-model `multimodal` bit cannot distinguish image from audio, so the projection fails closed. |
+| `input_modalities` | The supported subset of `architecture.input_modalities`, falling back to `text`. The legacy `multimodal` bit alone cannot distinguish image from audio. |
 | shell and patch tools | `shell_type = "unified_exec"` and `apply_patch_tool_type = "freeform"`; both shapes are already accepted by the Responses bridge. |
 | hosted search | Not advertised; the C++ provider interfaces exist but the implementations are still stubs. |
 | instructions | One inspectable Apache-2.0 [base-instructions file](../prompts/codex-base-instructions.md), initially imported from OpenAI Codex. It is a locally owned deployment baseline, not selected by `client_version` and not a prompt registry. Model-tuned changes remain future, eval-driven policy. |
 
-### Qwen reasoning policy
+### Template capabilities and reasoning
 
-The [Qwen4-35B-A3B model card](https://huggingface.co/Qwen/Qwen4-35B-A3B)
-documents `off`, `low`, `high`, and `xhigh`, with `high` as the model default.
-The Codex picker advertises the three thinking levels and sets
-`default_reasoning_level = "low"` for the exact
-`qwen4-35b-a3b-local` alias.
+Loaded model entries expose the same `chat_template_caps` as `/props` in
+`data[].meta.chat_template_caps`. When the template supports reasoning effort,
+the picker offers the levels in `reasoning_effort_levels` that the Responses
+bridge recognizes. Qwen4-35B-A3B exposes `low`, `high` and `xhigh`. Muse
+Glimmer 1.5 adds `medium`. The picker sets `default_reasoning_level` to `low`
+only if the template supports it. Entries without capability metadata advertise
+no effort levels, deferred tool search or Responses Lite.
 
 The names travel through existing seams without another mapping layer:
 
@@ -505,21 +507,16 @@ The names travel through existing seams without another mapping layer:
 Codex supported_reasoning_levels selection
     -> Responses reasoning.effort
     -> llama-server reasoning_effort
-    -> Qwen chat-template reasoning_effort
+    -> chat-template reasoning_effort
 ```
 
-An explicit Responses `reasoning.effort = "none"` disables thinking via
-`enable_thinking = false`. Start the deployment with `--reasoning-effort low`
-to match the picker default. Requests can select `high` or `xhigh` per turn.
+An explicit Responses `reasoning.effort = "none"` sets `enable_thinking = false`.
+The template determines its effect. The picker default leaves the server's
+own default untouched for requests that omit reasoning effort.
 
 The MVP declares `supports_reasoning_summary_parameter = false` and
 `default_reasoning_summary = "none"`. The bridge can emit reasoning events, but
 it does not yet implement OpenAI's selectable summary policy faithfully.
-
-The model card describes a native 1,048,576-token context and text/image/video
-inputs. The endpoint nevertheless advertises the loaded server's `n_ctx`, not
-the theoretical maximum, and only modalities represented by Codex's enum and
-the active llama-server deployment.
 
 ### What the fallback warning means
 
@@ -549,7 +546,7 @@ instructions. Its source commit, checksum, license, and NOTICE are recorded in
 the adjacent [prompt README](../prompts/README.md).
 
 The fallback is useful but not capability-neutral. With command auth enabling
-refresh and the decorator active, the canonical Qwen alias resolves from the
+refresh and the decorator active, the configured model ID resolves from the
 remote catalog after refresh. A cold pinned-model turn may still warn before
 the refreshed cache is selected. A future Codex client that adds an actually
 required field may fall back until the projection is extended; compatible JSON
@@ -562,9 +559,10 @@ client tools, not OpenAI-hosted tools: Codex searches its local catalog and
 executes the selected function/custom call. The endpoint owns the typed
 Responses protocol around that client work.
 
-The canonical Qwen catalog advertises two independent capabilities:
+When the template reports both `supports_tools` and `supports_tool_calls`,
+the catalog advertises two independent capabilities.
 
-- `supports_search_tool: true` selects client-executed deferred discovery;
+- `supports_search_tool: true` selects client-executed deferred discovery.
 - `use_responses_lite: true` selects Codex's compact internal request
   representation.
 

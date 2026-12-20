@@ -48,6 +48,12 @@ server_http_res_ptr make_response(std::string data, int status = 200) {
 }
 
 common_json single_model_fixture() {
+    const common_json caps = {
+        { "supports_tools",            true                                           },
+        { "supports_tool_calls",       true                                           },
+        { "supports_reasoning_effort", true                                           },
+        { "reasoning_effort_levels",   common_json::array({ "low", "high", "xhigh" }) },
+    };
     return {
         { "models", common_json::array({ {
                         { "name", "qwen4-35b-a3b-local" },
@@ -58,7 +64,8 @@ common_json single_model_fixture() {
         { "data",   common_json::array({ {
                       { "id", "qwen4-35b-a3b-local" },
                       { "object", "model" },
-                      { "meta", { { "n_ctx", 32768 }, { "n_ctx_train", 1048576 } } },
+                      { "architecture", { { "input_modalities", common_json::array({ "text", "image" }) } } },
+                      { "meta", { { "n_ctx", 32768 }, { "n_ctx_train", 1048576 }, { "chat_template_caps", caps } } },
                   } })     },
     };
 }
@@ -113,8 +120,8 @@ void test_qwen_projection_accepts_version_bags() {
         CODEX_MODELS_CHECK(body.at("models").size() == 1);
         const common_json & model = body.at("models").at(0);
         CODEX_MODELS_CHECK(model.at("slug") == "qwen4-35b-a3b-local");
-        CODEX_MODELS_CHECK(model.at("display_name") == "Qwen4 35B A3B Local");
-        CODEX_MODELS_CHECK(model.at("description") == "Local Qwen4-35B-A3B served by llama-server.");
+        CODEX_MODELS_CHECK(model.at("display_name") == model.at("slug"));
+        CODEX_MODELS_CHECK(model.at("description") == "Local model served by llama-server.");
         CODEX_MODELS_CHECK(model.at("default_reasoning_level") == "low");
         CODEX_MODELS_CHECK(model.at("supported_reasoning_levels").size() == 3);
         CODEX_MODELS_CHECK(model.at("supported_reasoning_levels").at(0).at("effort") == "low");
@@ -148,38 +155,95 @@ void test_qwen_projection_accepts_version_bags() {
     CODEX_MODELS_CHECK(calls == 5);
 }
 
-void test_router_projection() {
-    const common_json legacy = {
-        { "object", "list"            },
-        { "data",   common_json::array({
-                      {
-                          { "id", "qwen4-35b-a3b-local" },
-                          { "architecture", { { "input_modalities", common_json::array({ "text", "image" }) } } },
-                          { "meta", { { "n_ctx", 65536 } } },
-                      },
-                      {
-                          { "id", "text-fixture" },
-                          { "architecture", { { "input_modalities", common_json::array({ "text" }) } } },
-                      },
-                  }) },
-    };
+common_json project_models(const common_json & legacy) {
     auto handler =
         make_codex_models_route_decorator()([&](const server_http_req &) { return make_response(legacy.dump()); });
-
-    auto              response = handler(make_request({
-        { "client_version", "0.1.0" }
+    const auto response = handler(make_request({
+        { "client_version", "1" }
     }));
-    const common_json body     = common_json::parse(response->data);
-    CODEX_MODELS_CHECK(body.at("models").size() == 2);
-    CODEX_MODELS_CHECK(body.at("models").at(0).at("priority") == 1);
-    CODEX_MODELS_CHECK(body.at("models").at(0).at("context_window") == 65536);
-    CODEX_MODELS_CHECK(body.at("models").at(1).at("priority") == 2);
-    CODEX_MODELS_CHECK(body.at("models").at(1).at("supported_reasoning_levels").empty());
-    CODEX_MODELS_CHECK(body.at("models").at(1).at("supports_search_tool") == false);
-    CODEX_MODELS_CHECK(body.at("models").at(1).at("use_responses_lite") == false);
-    CODEX_MODELS_CHECK(!body.at("models").at(1).contains("default_reasoning_level"));
-    CODEX_MODELS_CHECK(!body.at("models").at(1).contains("context_window"));
-    CODEX_MODELS_CHECK(body.at("models").at(1).at("input_modalities") == common_json::array({ "text" }));
+    return common_json::parse(response->data).at("models");
+}
+
+void test_alias_does_not_grant_capabilities() {
+    common_json legacy = single_model_fixture();
+    auto &      entry  = legacy.at("data").front();
+    entry.erase("architecture");
+    entry.at("meta").erase("chat_template_caps");
+    const auto   models = project_models(legacy);
+    const auto & model  = models.front();
+    CODEX_MODELS_CHECK(model.at("supported_reasoning_levels").empty());
+    CODEX_MODELS_CHECK(!model.contains("default_reasoning_level"));
+    CODEX_MODELS_CHECK(model.at("supports_search_tool") == false);
+    CODEX_MODELS_CHECK(model.at("use_responses_lite") == false);
+    CODEX_MODELS_CHECK(model.at("input_modalities") == common_json::array({ "text" }));
+}
+
+void test_router_projection() {
+    const common_json glimmer_caps = {
+        { "supports_tools",            true                                                     },
+        { "supports_tool_calls",       true                                                     },
+        { "supports_reasoning_effort", true                                                     },
+        { "reasoning_effort_levels",   common_json::array({ "low", "medium", "high", "xhigh" }) },
+    };
+    const common_json legacy = {
+        { "object", "list" },
+        { "data",
+         common_json::array({
+              {
+                  { "id", "glimmer-1.5-30b-local" },
+                  { "architecture", { { "input_modalities", common_json::array({ "text", "image", "video" }) } } },
+                  { "meta", { { "n_ctx", 524288 }, { "chat_template_caps", glimmer_caps } } },
+              },
+              {
+                  { "id", "text-fixture" },
+                  { "architecture", { { "input_modalities", common_json::array({ "text" }) } } },
+                  { "meta", nullptr },
+              },
+          })               },
+    };
+    const auto models = project_models(legacy);
+    CODEX_MODELS_CHECK(models.size() == 2);
+    const auto & glimmer = models.at(0);
+    CODEX_MODELS_CHECK(glimmer.at("priority") == 1);
+    CODEX_MODELS_CHECK(glimmer.at("slug") == "glimmer-1.5-30b-local");
+    CODEX_MODELS_CHECK(glimmer.at("display_name") == glimmer.at("slug"));
+    CODEX_MODELS_CHECK(glimmer.at("context_window") == 524288);
+    CODEX_MODELS_CHECK(glimmer.at("supported_reasoning_levels").size() == 4);
+    CODEX_MODELS_CHECK(glimmer.at("supported_reasoning_levels").at(1).at("effort") == "medium");
+    CODEX_MODELS_CHECK(glimmer.at("default_reasoning_level") == "low");
+    CODEX_MODELS_CHECK(glimmer.at("supports_search_tool") == true);
+    CODEX_MODELS_CHECK(glimmer.at("use_responses_lite") == true);
+    CODEX_MODELS_CHECK(glimmer.at("input_modalities") == common_json::array({ "text", "image" }));
+    const auto & text_model = models.at(1);
+    CODEX_MODELS_CHECK(text_model.at("priority") == 2);
+    CODEX_MODELS_CHECK(text_model.at("supported_reasoning_levels").empty());
+    CODEX_MODELS_CHECK(text_model.at("supports_search_tool") == false);
+    CODEX_MODELS_CHECK(text_model.at("use_responses_lite") == false);
+    CODEX_MODELS_CHECK(!text_model.contains("default_reasoning_level"));
+    CODEX_MODELS_CHECK(!text_model.contains("context_window"));
+    CODEX_MODELS_CHECK(text_model.at("input_modalities") == common_json::array({ "text" }));
+}
+
+void test_partial_template_capabilities() {
+    const common_json legacy = common_json::parse(R"({
+        "data": [{
+            "id": "custom-alias",
+            "meta": {"chat_template_caps": {
+                "supports_tools": true,
+                "supports_tool_calls": false,
+                "supports_reasoning_effort": true,
+                "reasoning_effort_levels": ["high", "high", "future", 7]
+            }}
+        }]
+    })");
+    const auto        models = project_models(legacy);
+    const auto &      model  = models.front();
+    CODEX_MODELS_CHECK(model.at("slug") == "custom-alias");
+    CODEX_MODELS_CHECK(model.at("supported_reasoning_levels").size() == 1);
+    CODEX_MODELS_CHECK(model.at("supported_reasoning_levels").front().at("effort") == "high");
+    CODEX_MODELS_CHECK(!model.contains("default_reasoning_level"));
+    CODEX_MODELS_CHECK(model.at("supports_search_tool") == false);
+    CODEX_MODELS_CHECK(model.at("use_responses_lite") == false);
 }
 
 void test_legacy_failures_are_preserved() {
@@ -262,7 +326,9 @@ void test_empty_handler_rejected() {
 int test_codex_models() {
     test_delegation();
     test_qwen_projection_accepts_version_bags();
+    test_alias_does_not_grant_capabilities();
     test_router_projection();
+    test_partial_template_capabilities();
     test_legacy_failures_are_preserved();
     test_private_downstream_catalog_is_authoritative();
     test_empty_handler_rejected();

@@ -6243,6 +6243,7 @@ static json get_res_model_info(const server_context_meta & meta) {
             {"n_params",    meta.model_n_params},
             {"size",        meta.model_size},
             {"ftype",       meta.model_ftype},
+            {"chat_template_caps", meta.chat_template_caps},
         }},
     };
 }
