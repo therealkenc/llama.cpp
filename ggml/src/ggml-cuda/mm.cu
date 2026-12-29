@@ -529,22 +529,24 @@ static bool ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
     const int cc        = ggml_cuda_info().devices[ctx.device].cc;
     const int warp_size = ggml_cuda_info().devices[ctx.device].warp_size;
 
+    const bool match_decode = (dst->flags & GGML_TENSOR_FLAG_MATCH_DECODE) && cc == GGML_CUDA_CC_BLACKWELL &&
+        ne11 >= 2 && ne11 <= std::min(MMVQ_MAX_BATCH_SIZE, MMVF_MAX_BATCH_SIZE) && ne12 == 1 && ne13 == 1 &&
+        src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32 && !scale_fold;
+
     // few src1 columns and skinny weights: the kernels assume 32-lane warps
     if (GGML_CUDA_CC_IS_NVIDIA(cc)) {
         if (ggml_cuda_should_use_gemv16(src0, src1, dst)) {
             ggml_cuda_mul_mat_gemv16(ctx, src0, src1, dst);
             return false;
         }
-        if (ggml_cuda_should_use_mm_small_m(src0, src1, dst, ggml_cuda_info().devices[ctx.device].nsm)) {
+        // The small-M kernel splits K differently from the single-token gate reduction.
+        if (!match_decode && ggml_cuda_should_use_mm_small_m(src0, src1, dst, ggml_cuda_info().devices[ctx.device].nsm)) {
             ggml_cuda_mul_mat_small_m(ctx, src0, src1, dst);
             return false;
         }
     }
 
     // from a per-type number of src1 columns up to 24, few-row MMQ is faster than MMVF (F8_E4M3), MMVQ and MMQ
-    const bool match_decode = (dst->flags & GGML_TENSOR_FLAG_MATCH_DECODE) && cc == GGML_CUDA_CC_BLACKWELL &&
-        ne11 >= 2 && ne11 <= std::min(MMVQ_MAX_BATCH_SIZE, MMVF_MAX_BATCH_SIZE) && ne12 == 1 && ne13 == 1 &&
-        src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32 && !scale_fold;
     const int64_t dispatch_width = match_decode ? 1 : ne11;
     const bool use_mmq_few = !match_decode && ggml_cuda_should_use_mmq_few(src0, src1, nullptr, dst, cc);
 
