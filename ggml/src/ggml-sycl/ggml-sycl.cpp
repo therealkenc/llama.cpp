@@ -108,6 +108,7 @@ int g_ggml_sycl_enable_optimize = 1;
 int g_ggml_sycl_enable_commu_fast = 0;
 int g_ggml_sycl_enable_graph = 0;
 int g_ggml_sycl_enable_dnn = 1;
+int g_ggml_sycl_dnn_deterministic = 0;
 int g_ggml_sycl_fa_onednn = 1;
 int g_ggml_sycl_fa_onednn_max_kv = 0;
 int g_ggml_sycl_enable_mkl_fa = 1;
@@ -139,9 +140,10 @@ int g_ggml_sycl_xmx_emulated_hw = 0;
 int g_ggml_sycl_mmid_sched = GGML_SYCL_MMID_SCHED_DEVICE;
 int g_ggml_sycl_dynamic_precision = GGML_SYCL_DYNAMIC_PRECISION_DEFAULT;
 int g_ggml_sycl_dynamic_required_precision = GGML_SYCL_DYNAMIC_PRECISION_F32;
+int g_ggml_sycl_gdn_chunked = 1;
 static const char * ggml_sycl_dynamic_precision_names[] = { "F16", "BF16", "TF32", "F32" };
 
-// value of a GGML_SYCL_DYNAMIC_PRECISION-style variable; def if unset or invalid
+// value of a GGML_SYCL_DYNAMIC_PRECISION-style variable; def if unset, abort if invalid
 static int ggml_sycl_get_env_precision(const char * name, int def) {
     const char * env = getenv(name);
     if (!env) {
@@ -156,8 +158,8 @@ static int ggml_sycl_get_env_precision(const char * name, int def) {
             return i;
         }
     }
-    GGML_LOG_WARN("%s: unknown %s=%s, using %s\n", __func__, name, env, ggml_sycl_dynamic_precision_names[def]);
-    return def;
+    GGML_LOG_ERROR("%s: invalid %s=%s, expected F16, BF16, TF32 or F32\n", __func__, name, env);
+    GGML_ABORT("invalid %s", name);
 }
 int g_ggml_sycl_use_async_mem_op = 0;
 int g_ggml_sycl_use_async_mem_op_requested = 1;
@@ -456,6 +458,7 @@ static void ggml_check_sycl() try {
         g_ggml_sycl_enable_commu_fast = ggml_sycl_get_env("GGML_SYCL_ENABLE_COMMU_FAST", 0);
         g_ggml_sycl_enable_graph = ggml_sycl_get_env("GGML_SYCL_ENABLE_GRAPH", 0);
         g_ggml_sycl_enable_dnn = ggml_sycl_get_env("GGML_SYCL_ENABLE_DNN", 1);
+        g_ggml_sycl_dnn_deterministic = ggml_sycl_get_env("GGML_SYCL_DNN_DETERMINISTIC", 0);
         g_ggml_sycl_fa_onednn = ggml_sycl_get_env("GGML_SYCL_FA_ONEDNN", 1);
         g_ggml_sycl_fa_onednn_max_kv = ggml_sycl_get_env("GGML_SYCL_FA_ONEDNN_MAX_KV", 0);
         g_ggml_sycl_enable_mkl_fa = ggml_sycl_get_env("GGML_SYCL_ENABLE_MKL_FA", 1);
@@ -514,6 +517,17 @@ static void ggml_check_sycl() try {
             ggml_sycl_get_env_precision("GGML_SYCL_DYNAMIC_PRECISION", GGML_SYCL_DYNAMIC_PRECISION_DEFAULT);
         g_ggml_sycl_dynamic_required_precision =
             ggml_sycl_get_env_precision("GGML_SYCL_DYNAMIC_REQUIRED_PRECISION", GGML_SYCL_DYNAMIC_PRECISION_F32);
+        g_ggml_sycl_gdn_chunked = ggml_sycl_get_env("GGML_SYCL_GDN_CHUNKED", 1);
+        {
+            // per-device choices that depend on the variables above
+            ggml_sycl_device_info & info = ggml_sycl_info();
+            for (int i = 0; i < info.device_count; ++i) {
+                sycl_device_info & dev = info.devices[i];
+                dev.gdn_xmx_combo      = ggml_sycl_gdn_xmx_combo(dpct::dev_mgr::instance().get_device(i));
+                // the fused GEMM core uses the Xe2 DPAS shape
+                dev.gdn_fused_core     = g_ggml_sycl_enable_esimd && ggml_sycl_xmx_supports_arch(dev.hw_info.arch);
+            }
+        }
 
 #ifdef GGML_SYCL_SUPPORT_LEVEL_ZERO_API
         g_ggml_sycl_use_level_zero_api = ggml_sycl_get_env("GGML_SYCL_USE_LEVEL_ZERO_API", 1);
@@ -616,6 +630,7 @@ static void ggml_check_sycl() try {
 
 #if defined(GGML_SYCL_DNNL)
         GGML_LOG_INFO("  GGML_SYCL_ENABLE_DNN: %d\n", g_ggml_sycl_enable_dnn);
+        GGML_LOG_INFO("  GGML_SYCL_DNN_DETERMINISTIC: %d\n", g_ggml_sycl_dnn_deterministic);
         GGML_LOG_INFO("  GGML_SYCL_FA_ONEDNN: %d\n", g_ggml_sycl_fa_onednn);
 #else
         GGML_LOG_INFO("  GGML_SYCL_ENABLE_DNN: DNN disabled by compile flag\n");
@@ -663,6 +678,7 @@ static void ggml_check_sycl() try {
                       ggml_sycl_dynamic_precision_names[g_ggml_sycl_dynamic_precision]);
         GGML_LOG_INFO("  GGML_SYCL_DYNAMIC_REQUIRED_PRECISION: %s\n",
                       ggml_sycl_dynamic_precision_names[g_ggml_sycl_dynamic_required_precision]);
+        GGML_LOG_INFO("  GGML_SYCL_GDN_CHUNKED: %d\n", g_ggml_sycl_gdn_chunked);
 
 #if defined(GGML_SYCL_SUPPORT_VMM)
         GGML_LOG_INFO("  GGML_SYCL_ENABLE_VMM: %d\n", g_ggml_sycl_enable_vmm);
@@ -4092,8 +4108,8 @@ static void ggml_sycl_op_mul_mat(ggml_backend_sycl_context & ctx, const ggml_ten
                         scope_op_debug_print scope_dbg_print(__func__, "/quantize_row_q8_1_sycl", dst,
                                                              /*num_src=*/2, " : converting src1 to Q8_1");
                         try {
-                            quantize_row_q8_1_sycl<quantize_q8_1>(src1_ddf_i, src1_ddq_i, ne10, src1_ncols,
-                                                                  src1_padded_col_size, stream);
+                            quantize_row_q8_1_sycl<quantize_f>(src1_ddf_i, src1_ddq_i, ne10, src1_ncols,
+                                                               src1_padded_col_size, stream);
                         } catch (const sycl::exception & exc) {
                             std::cerr << "Quantize_row_q8_1_sycl error" << exc.what()
                                       << "Exception caught at file:" << __FILE__ << ", line:" << __LINE__ << std::endl;
@@ -8696,6 +8712,21 @@ bool ggml_backend_sycl_comm_allreduce_tensor(void * comm_ctx_v, struct ggml_tens
     auto * ctx1 = (ggml_backend_sycl_context *) comm_ctx->backends[1]->context;
     queue_ptr q0 = ctx0->stream();
     queue_ptr q1 = ctx1->stream();
+
+    // Zero tensors skipped due to a zero-sized slice before reducing (matches CUDA/fallback behavior).
+    const bool compute0 = (tensors[0]->flags & GGML_TENSOR_FLAG_COMPUTE) != 0;
+    const bool compute1 = (tensors[1]->flags & GGML_TENSOR_FLAG_COMPUTE) != 0;
+    if (!compute0 && !compute1) {
+        q0->memset(tensors[0]->data, 0, nbytes);
+        q1->memset(tensors[1]->data, 0, nbytes);
+        return true;
+    }
+    if (!compute0) {
+        q0->memset(tensors[0]->data, 0, nbytes);
+    }
+    if (!compute1) {
+        q1->memset(tensors[1]->data, 0, nbytes);
+    }
 
     // Grow per-device byte buffers if needed (4 * nelem bytes each).
     if (comm_ctx->buf_nelem < nelem) {

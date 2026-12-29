@@ -92,6 +92,7 @@
 !/examples/*/*/*.kts
 !/examples/sycl/*.bat
 !/examples/sycl/*.sh
+!/tools/tuning/data/*.log
 
 # Python
 
